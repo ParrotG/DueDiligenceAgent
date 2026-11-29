@@ -16,7 +16,7 @@ def build_intake_agent(settings) -> Agent[AgentContext]:
         name="intake_router",
         instructions=build_instructions(INTAKE),
         model=settings.llm.model_for("intake"),
-        model_settings=model_settings(settings),
+        model_settings=model_settings(settings, "intake"),
         output_type=IntakeDecision,
     )
 

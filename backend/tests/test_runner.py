@@ -67,3 +67,89 @@ async def test_max_turns_forces_final_answer(services):
     assert any("hit max_turns" in e["message"] for e in services.store.list_events(case_id))
     runs = services.db.query("SELECT error FROM llm_runs WHERE case_id=?", (case_id,))
     assert any(r["error"] == "finalize_after_max_turns" for r in runs)
+
+
+# ---------------------------------------------------------------------------
+# Prompt-based structured output (providers without json_schema, e.g. DeepSeek)
+# ---------------------------------------------------------------------------
+async def test_full_workflow_in_json_object_mode(services):
+    from diligence.workflow.orchestrator import Orchestrator
+
+    services.settings.llm.structured_output = "json_object"
+    orch = Orchestrator(services, auto=True)
+    case_id = await orch.start("Due diligence on Acme Water Ltd")
+    assert (await orch.advance(case_id)).status == "done"
+    assert services.store.latest_report(case_id)[1].overall_risk == "elevated"
+
+
+class RepairModel(Model):
+    """First reply: fenced JSON with a schema error; second reply: valid JSON."""
+
+    def __init__(self):
+        self.seen = []
+
+    async def get_response(self, **kw) -> ModelResponse:
+        self.seen.append(kw)
+        assert kw["output_schema"] is None  # no response_format=json_schema sent
+        if len(self.seen) == 1:
+            text = '```json\n{"verdicts": [{"finding_id": "F1"}]}\n```'
+        else:
+            text = 'Sure! {"verdicts": []}'
+        return ModelResponse(output=[assistant_message(text)], usage=Usage(requests=1, total_tokens=5),
+                             response_id=None)
+
+    def stream_response(self, *a, **k):  # pragma: no cover
+        raise NotImplementedError
+
+
+async def test_prompt_json_repair_and_json_mode(services):
+    services.settings.llm.structured_output = "json_object"
+    provider = LoopingProvider()
+    provider.model = RepairModel()
+    services.model_provider = provider
+    case_id = services.store.create_case("x")
+    ctx = AgentContext.for_role(services, case_id, role="critic", stage="t")
+    agent = Agent[AgentContext](name="c", instructions="check", output_type=schemas.VerificationBatch, model="m")
+    out = await run_agent(ctx, agent, "go", max_turns=3)
+    assert out == schemas.VerificationBatch(verdicts=[])
+    first = provider.model.seen[0]
+    assert "JSON Schema" in first["system_instructions"]
+    assert first["model_settings"].extra_args == {"response_format": {"type": "json_object"}}
+    assert any("invalid JSON" in e["message"] for e in services.store.list_events(case_id))
+
+
+def test_prompt_json_agent_skips_json_mode_when_tools_present():
+    from diligence.roles.runner import prompt_json_agent
+
+    agent = Agent(name="r", instructions="x", tools=list(BRIEF_TOOLS), output_type=schemas.ResearchBrief)
+    cloned = prompt_json_agent(agent, schemas.ResearchBrief, json_mode=True)
+    assert cloned.output_type is None and not (cloned.model_settings.extra_args or {})
+
+
+async def test_reasoning_effort_and_extra_body_reach_the_request():
+    from agents import OpenAIChatCompletionsModel, RunConfig, Runner
+    from openai import AsyncOpenAI
+    from openai.types.chat import ChatCompletion
+
+    from diligence.config import Settings
+    from diligence.llm import model_settings
+
+    captured: dict = {}
+
+    async def fake_create(**kwargs):
+        captured.update(kwargs)
+        return ChatCompletion.model_validate({
+            "id": "x", "object": "chat.completion", "created": 0, "model": "m",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+
+    client = AsyncOpenAI(api_key="k", base_url="https://llm.test/v1")
+    client.chat.completions.create = fake_create
+    s = Settings(llm={"reasoning_effort": "low", "role_reasoning_effort": {"planner": "high"},
+                      "extra_body": {"thinking": {"type": "enabled"}}})
+    model = OpenAIChatCompletionsModel("m", client)
+    agent = Agent(name="p", instructions="x", model=model, model_settings=model_settings(s, "planner"))
+    await Runner.run(agent, "hi", run_config=RunConfig(tracing_disabled=True))
+    assert captured["reasoning_effort"] == "high"
+    assert captured["extra_body"] == {"thinking": {"type": "enabled"}}

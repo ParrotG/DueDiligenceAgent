@@ -17,7 +17,7 @@ def build_brief_agent(settings) -> Agent[AgentContext]:
         name="brief_analyst",
         instructions=build_instructions(BRIEF),
         model=settings.llm.model_for("brief"),
-        model_settings=model_settings(settings),
+        model_settings=model_settings(settings, "brief"),
         tools=list(BRIEF_TOOLS),
         output_type=ResearchBrief,
     )

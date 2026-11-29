@@ -22,7 +22,7 @@ def build_synthesizer_agent(settings, language: str = "English") -> Agent[AgentC
         name="report_editor",
         instructions=build_instructions(SYNTHESIZER, language=language),
         model=settings.llm.model_for("synthesizer"),
-        model_settings=model_settings(settings),
+        model_settings=model_settings(settings, "synthesizer"),
         output_type=FinalReport,
     )
 

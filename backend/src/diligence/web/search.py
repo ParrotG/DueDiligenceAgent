@@ -65,7 +65,8 @@ class WebSearcher:
                 return self._normalise(raw, kind)
             except Exception as exc:  # ddgs raises several exception types
                 last_error = exc
-                log.warning("search failed (attempt %s): %s", attempt + 1, exc)
+                level = logging.INFO if "no results" in str(exc).lower() else logging.WARNING
+                log.log(level, "search failed (attempt %s): %s", attempt + 1, exc)
                 await asyncio.sleep(1.5 * (attempt + 1))
         # "No results found" is reported by ddgs as an exception; treat it as empty.
         if last_error and "no results" in str(last_error).lower():

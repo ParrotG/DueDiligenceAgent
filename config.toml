@@ -14,8 +14,18 @@ base_url = "https://api.deepseek.com"
 api = "chat_completions"
 # Default model for every agent role (override per role below).
 model = "deepseek-flash"
+# How agents produce structured (JSON) output:
+#   "json_schema"  native strict JSON-schema response_format (official OpenAI and compatible providers)
+#   "json_object"  schema in the prompt + JSON mode for tool-less agents (e.g. DeepSeek)
+#   "prompt"       schema in the prompt only; output parsed and validated locally
+structured_output = "json_object"
 # Optional sampling temperature; leave unset for reasoning models that reject it.
 # temperature = 0.2
+# Thinking / reasoning effort for reasoning models (applies to every role unless overridden
+# in [llm.role_reasoning_effort]). One of: "none", "minimal", "low", "medium", "high",
+# "xhigh", "max"; "" = provider default (parameter not sent). Sent as `reasoning_effort`
+# (Chat Completions) or `reasoning.effort` (Responses API). Supported values vary by provider.
+reasoning_effort = ""
 request_timeout_s = 120
 max_retries = 3
 
@@ -28,6 +38,22 @@ researcher = ""
 critic = ""
 verifier = ""
 synthesizer = ""
+
+[llm.role_reasoning_effort]
+# Per-role reasoning effort; "" = use llm.reasoning_effort. Typical trade-off: cheap/fast for
+# routing and critique, deeper thinking for planning, verification and report writing.
+intake = ""
+brief = ""
+planner = ""
+researcher = ""
+critic = ""
+verifier = ""
+synthesizer = ""
+
+[llm.extra_body]
+# Provider-specific fields merged into every request body (empty = none). Use this for
+# vendor switches that are not part of the OpenAI API, for example a thinking on/off toggle:
+# thinking = { type = "enabled" }
 
 [search]
 # DDGS backend: "auto" lets ddgs rotate between engines.

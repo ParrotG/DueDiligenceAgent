@@ -34,7 +34,7 @@ async def ask(services, case_id: str, question: str) -> str:
         name="case_qa",
         instructions=build_instructions(QA, extra="## Case context\n" + _case_summary(services, case_id)),
         model=services.settings.llm.model_for("synthesizer"),
-        model_settings=model_settings(services.settings),
+        model_settings=model_settings(services.settings, "synthesizer"),
         tools=list(QA_TOOLS),
     )
     session = SQLiteSession(session_id=f"qa:{case_id}", db_path=services.sessions_db)

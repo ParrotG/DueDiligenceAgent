@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import (
@@ -54,20 +54,46 @@ class RoleModels(BaseModel):
     synthesizer: str = ""
 
 
+ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+
+class RoleReasoningEffort(BaseModel):
+    """Per-role reasoning-effort overrides. Empty string falls back to ``LLMSettings.reasoning_effort``."""
+
+    intake: ReasoningEffort = ""
+    brief: ReasoningEffort = ""
+    planner: ReasoningEffort = ""
+    researcher: ReasoningEffort = ""
+    critic: ReasoningEffort = ""
+    verifier: ReasoningEffort = ""
+    synthesizer: ReasoningEffort = ""
+
+
 class LLMSettings(BaseModel):
     base_url: str = ""
     api_key: SecretStr = SecretStr("")
     api: Literal["chat_completions", "responses"] = "chat_completions"
     model: str = "gpt-5-mini"
+    structured_output: Literal["json_schema", "json_object", "prompt"] = "json_schema"
     temperature: float | None = None
     request_timeout_s: float = 120
     max_retries: int = 3
     role_models: RoleModels = Field(default_factory=RoleModels)
+    # Thinking/reasoning effort for reasoning models ("" = provider default, parameter not sent).
+    reasoning_effort: ReasoningEffort = ""
+    role_reasoning_effort: RoleReasoningEffort = Field(default_factory=RoleReasoningEffort)
+    # Provider-specific extra request-body fields (e.g. a vendor's thinking on/off switch).
+    extra_body: dict[str, Any] = Field(default_factory=dict)
 
     def model_for(self, role: str) -> str:
         """Return the model name configured for an agent role."""
         override = getattr(self.role_models, role, "")
         return override or self.model
+
+    def reasoning_effort_for(self, role: str) -> str:
+        """Return the reasoning effort for an agent role ('' = not sent)."""
+        override = getattr(self.role_reasoning_effort, role, "")
+        return override or self.reasoning_effort
 
 
 class SearchSettings(BaseModel):

@@ -17,6 +17,7 @@ from agents import (
     set_trace_processors,
 )
 from openai import AsyncOpenAI
+from openai.types.shared import Reasoning
 
 from .config import Settings
 
@@ -49,10 +50,24 @@ def configure_llm(settings: Settings, trace_processors: list | None = None) -> A
     return client
 
 
-def model_settings(settings: Settings, **overrides) -> ModelSettings:
-    """Default model settings for an agent; temperature only when configured."""
-    kwargs = {}
-    if settings.llm.temperature is not None:
-        kwargs["temperature"] = settings.llm.temperature
+def model_settings(settings: Settings, role: str = "", **overrides) -> ModelSettings:
+    """Model settings for an agent role.
+
+    Only explicitly configured values are sent, so providers that reject a parameter
+    (e.g. ``temperature`` on reasoning models) keep working with the defaults:
+
+    * ``temperature``       -> ``llm.temperature``
+    * reasoning effort      -> ``llm.role_reasoning_effort.<role>`` or ``llm.reasoning_effort``
+                               (Chat Completions: ``reasoning_effort``; Responses: ``reasoning.effort``)
+    * provider extra fields -> ``llm.extra_body``
+    """
+    llm = settings.llm
+    kwargs: dict = {}
+    if llm.temperature is not None:
+        kwargs["temperature"] = llm.temperature
+    if effort := llm.reasoning_effort_for(role):
+        kwargs["reasoning"] = Reasoning(effort=effort)
+    if llm.extra_body:
+        kwargs["extra_body"] = dict(llm.extra_body)
     kwargs.update(overrides)
     return ModelSettings(**kwargs)

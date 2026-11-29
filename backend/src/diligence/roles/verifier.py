@@ -34,7 +34,7 @@ def build_verifier_agent(settings) -> Agent[AgentContext]:
         name="fact_checker",
         instructions=build_instructions(VERIFIER),
         model=settings.llm.model_for("verifier"),
-        model_settings=model_settings(settings),
+        model_settings=model_settings(settings, "verifier"),
         tools=list(VERIFIER_TOOLS),
         output_type=VerificationBatch,
     )

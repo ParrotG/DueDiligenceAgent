@@ -23,7 +23,7 @@ def build_planner_agent(settings) -> Agent[AgentContext]:
             PLANNER, max_tasks=wf.max_tasks, dimensions=", ".join(wf.dimensions)
         ),
         model=settings.llm.model_for("planner"),
-        model_settings=model_settings(settings),
+        model_settings=model_settings(settings, "planner"),
         output_type=ResearchPlan,
     )
 

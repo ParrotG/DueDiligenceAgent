@@ -90,6 +90,9 @@ LLM endpoint settings (`config.toml`, section `[llm]`, or environment variables)
 | Model | `config.toml` `llm.model` or `DILIGENCE_LLM__MODEL` | `gpt-5-mini` |
 | API flavour | `config.toml` `llm.api` | `chat_completions` (any compatible provider) or `responses` |
 | Per-role models | `config.toml` `[llm.role_models]` | e.g. a stronger model for `synthesizer` |
+| Structured output | `config.toml` `llm.structured_output` | `json_schema` (OpenAI), `json_object` (e.g. DeepSeek), `prompt` |
+| Reasoning effort | `config.toml` `llm.reasoning_effort`, per role in `[llm.role_reasoning_effort]` | `""` (provider default), `low`, `medium`, `high`, … |
+| Provider extras | `config.toml` `[llm.extra_body]` | vendor-specific request fields, e.g. a thinking toggle |
 
 Any setting can be overridden with `DILIGENCE_<SECTION>__<KEY>` environment variables.
 

@@ -38,7 +38,7 @@ def build_researcher_agent(services) -> Agent[AgentContext]:
         name="researcher",
         instructions=build_instructions(RESEARCHER),
         model=settings.llm.model_for("researcher"),
-        model_settings=model_settings(settings),
+        model_settings=model_settings(settings, "researcher"),
         tools=list(RESEARCH_TOOLS),
         output_type=SubReportDraft,
     )
@@ -52,7 +52,7 @@ def build_critic_agent(settings) -> Agent[AgentContext]:
         name="critic",
         instructions=build_instructions(CRITIC),
         model=settings.llm.model_for("critic"),
-        model_settings=model_settings(settings),
+        model_settings=model_settings(settings, "critic"),
         output_type=CriticReview,
     )
 

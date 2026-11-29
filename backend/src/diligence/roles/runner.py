@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import time
 from typing import Any
 
 from agents import Agent, RunConfig, RunContextWrapper, RunHooks, Runner, Tool
+from pydantic import BaseModel, ValidationError
 from agents.exceptions import ModelBehaviorError
 from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult
 
@@ -86,6 +88,10 @@ async def run_agent(
             )
 
     model_name = agent.model if isinstance(agent.model, str) else str(agent.model)
+    output_model: type[BaseModel] | None = None
+    if settings.llm.structured_output != "json_schema" and _is_model(agent.output_type):
+        output_model = agent.output_type
+        agent = prompt_json_agent(agent, output_model, json_mode=settings.llm.structured_output == "json_object")
     run_config = RunConfig(
         workflow_name=f"diligence.{ctx.role}",
         group_id=ctx.case_id or None,
@@ -129,5 +135,88 @@ async def run_agent(
             _record(ctx, model_name, run_data.context_wrapper if run_data else None, t0, False, str(exc)[:500])
             raise
         _record(ctx, model_name, result.context_wrapper, t0, ok=True)
-        return result.final_output
+        if output_model is None:
+            return result.final_output
+        return await _parse_with_repair(ctx, agent, result, output_model, run_config, model_name)
     raise RuntimeError(f"{ctx.agent_label} failed after retry: {last_error}")
+
+
+# ---------------------------------------------------------------------------
+# Prompt-based structured output (for providers without json_schema support)
+# ---------------------------------------------------------------------------
+JSON_REPAIR_ATTEMPTS = 2
+_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+
+def _is_model(tp: Any) -> bool:
+    return isinstance(tp, type) and issubclass(tp, BaseModel)
+
+
+def json_output_instructions(model: type[BaseModel]) -> str:
+    schema = json.dumps(model.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+    return (
+        "\n\n## Output format\n"
+        "When you have finished (after any tool calls), reply with ONLY one JSON object that "
+        "validates against the JSON Schema below. No prose, no Markdown fences. Include every "
+        "property; use \"\" or [] when a value is unknown.\n"
+        f"JSON Schema: {schema}"
+    )
+
+
+def prompt_json_agent(agent: Agent, model: type[BaseModel], *, json_mode: bool) -> Agent:
+    """Clone ``agent`` so that it returns JSON text described in its instructions instead of
+    relying on the provider's ``response_format=json_schema``."""
+    settings = agent.model_settings
+    if json_mode and not agent.tools:  # JSON mode can interfere with tool calling on some providers
+        extra = dict(settings.extra_args or {})
+        extra["response_format"] = {"type": "json_object"}
+        settings = dataclasses.replace(settings, extra_args=extra)
+    instructions = agent.instructions if isinstance(agent.instructions, str) else ""
+    return agent.clone(
+        output_type=None,
+        instructions=instructions + json_output_instructions(model),
+        model_settings=settings,
+    )
+
+
+def extract_json(text: str) -> str:
+    """Strip Markdown fences / surrounding prose and return the outermost JSON object."""
+    text = _FENCE.sub("", (text or "").strip())
+    start, end = text.find("{"), text.rfind("}")
+    return text[start : end + 1] if start >= 0 and end > start else text
+
+
+def _validation_summary(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        errs = exc.errors()[:8]
+        return "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in errs)
+    return str(exc)[:500]
+
+
+async def _parse_with_repair(ctx, agent, result, model: type[BaseModel], run_config, model_name: str) -> BaseModel:
+    text = str(result.final_output or "")
+    history = result.to_input_list()
+    error: Exception | None = None
+    for attempt in range(JSON_REPAIR_ATTEMPTS + 1):
+        try:
+            return model.model_validate_json(extract_json(text))
+        except (ValidationError, ValueError) as exc:
+            error = exc
+        if attempt == JSON_REPAIR_ATTEMPTS:
+            break
+        summary = _validation_summary(error)
+        ctx.emit("warning", f"{ctx.agent_label} returned invalid JSON (repair {attempt + 1}): {summary[:200]}")
+        history = history + [{
+            "role": "user",
+            "content": f"Your last reply was not valid JSON for the required schema: {summary}. "
+                       "Reply again with ONLY the corrected JSON object.",
+        }]
+        fixer = agent.clone(model_settings=dataclasses.replace(agent.model_settings, tool_choice="none")) \
+            if agent.tools else agent
+        t1 = time.monotonic()
+        repaired = await Runner.run(fixer, history, context=ctx, max_turns=2, run_config=run_config)
+        _record(ctx, model_name, repaired.context_wrapper, t1, ok=True, error="json_repair")
+        text = str(repaired.final_output or "")
+        history = repaired.to_input_list()
+    raise ModelBehaviorError(f"{ctx.agent_label}: could not obtain valid {model.__name__} JSON: "
+                             f"{_validation_summary(error)}")

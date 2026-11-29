@@ -95,8 +95,13 @@ def check(skip_llm: bool = typer.Option(False, help="Skip the LLM call."),
         s = services.settings
         try:
             if not skip_llm:
-                console.print(f"LLM: model={s.llm.model} api={s.llm.api} base_url={s.llm.base_url or '(OpenAI default)'}")
-                agent = Agent(name="ping", instructions="Reply with exactly: OK", model=s.llm.model)
+                from .llm import model_settings
+
+                console.print(f"LLM: model={s.llm.model} api={s.llm.api} base_url={s.llm.base_url or '(OpenAI default)'} "
+                              f"reasoning_effort={s.llm.reasoning_effort or '(provider default)'}"
+                              + (f" extra_body={s.llm.extra_body}" if s.llm.extra_body else ""))
+                agent = Agent(name="ping", instructions="Reply with exactly: OK", model=s.llm.model,
+                              model_settings=model_settings(s, "intake"))
                 result = await Runner.run(agent, "ping", max_turns=1)
                 console.print(f"  [green]LLM reply:[/] {result.final_output!r}  "
                               f"tokens={result.context_wrapper.usage.total_tokens}")
