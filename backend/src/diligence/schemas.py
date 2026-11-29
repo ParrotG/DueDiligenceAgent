@@ -1,0 +1,253 @@
+"""Pydantic models shared by agents, storage and the workflow.
+
+Models used as an agent ``output_type`` deliberately declare **no default
+values** so that they stay compatible with strict JSON-schema structured output
+on OpenAI-compatible endpoints.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+Level = Literal["high", "medium", "low"]
+
+
+# --------------------------------------------------------------------------
+# Stage 1: Intake (intent classification / routing)
+# --------------------------------------------------------------------------
+class IntakeDecision(BaseModel):
+    """Router output: what the user wants and whether we can serve it."""
+
+    intent: Literal["new_investigation", "follow_up_question", "out_of_scope"] = Field(
+        description="new_investigation: due diligence on a named organisation; "
+        "follow_up_question: a question about an existing report; out_of_scope: anything else."
+    )
+    subject: str = Field(description="Name of the organisation to investigate as written by the user, or ''.")
+    purpose: str = Field(description="Why the user wants the investigation (stated or reasonably implied), or ''.")
+    focus_areas: list[str] = Field(description="Specific aspects the user asked to focus on.")
+    reply: str = Field(description="Short reply to the user when intent is not new_investigation, else ''.")
+
+
+# --------------------------------------------------------------------------
+# Stage 2: Research brief
+# --------------------------------------------------------------------------
+class Identifier(BaseModel):
+    scheme: str = Field(description="e.g. ticker, LEI, SEC CIK, company registration number, ISIN")
+    value: str
+
+
+class Alias(BaseModel):
+    name: str
+    kind: Literal[
+        "former_name", "brand", "ticker", "abbreviation", "local_language", "codename", "other"
+    ]
+    note: str
+
+
+class RelatedEntity(BaseModel):
+    name: str
+    relation: Literal[
+        "parent", "subsidiary", "major_shareholder", "key_executive", "founder",
+        "board_member", "affiliate", "other",
+    ]
+    detail: str
+
+
+class Milestone(BaseModel):
+    date: str = Field(description="ISO date, year-month or year; '' if unknown")
+    event: str
+
+
+class Candidate(BaseModel):
+    """A possible match when the subject name is ambiguous."""
+
+    name: str
+    description: str
+    distinguishing_facts: str
+
+
+class ResearchBrief(BaseModel):
+    subject_name: str = Field(description="Canonical (legal) name of the subject.")
+    entity_type: str = Field(description="e.g. listed company, private company, SOE, fund")
+    summary: str = Field(description="3-6 sentence overview of the subject.")
+    jurisdiction: str
+    headquarters: str
+    website: str
+    industry: str
+    identifiers: list[Identifier]
+    aliases: list[Alias]
+    related_entities: list[RelatedEntity]
+    history: list[Milestone]
+    key_features: list[str] = Field(description="Salient characteristics relevant to due diligence.")
+    initial_red_flags: list[str] = Field(description="Potential issues noticed during scoping (unverified).")
+    investigation_purpose: str
+    focus_areas: list[str]
+    proposed_topics: list[str] = Field(description="Topics worth deeper research in the next stage.")
+    search_terms: list[str] = Field(
+        description="Expanded search keywords: aliases, local-language names, tickers, key people."
+    )
+    is_ambiguous: bool = Field(description="True if the request could refer to several distinct entities.")
+    candidates: list[Candidate]
+    clarifying_questions: list[str]
+    source_ids: list[str] = Field(description="Library source ids (S#) the brief relies on.")
+
+
+# --------------------------------------------------------------------------
+# Stage 3: Research plan
+# --------------------------------------------------------------------------
+class ResearchTask(BaseModel):
+    id: str = Field(description="Short id such as T1, T2 ...")
+    title: str
+    dimension: str
+    question: str = Field(description="The precise sub-question the worker must answer.")
+    rationale: str
+    seed_queries: list[str]
+    success_criteria: str
+    priority: Level
+
+
+class ResearchPlan(BaseModel):
+    objective: str
+    tasks: list[ResearchTask]
+    out_of_scope: list[str]
+
+
+# --------------------------------------------------------------------------
+# Stage 4: Worker (researcher <-> critic)
+# --------------------------------------------------------------------------
+class DraftFinding(BaseModel):
+    statement: str = Field(description="One self-contained factual statement.")
+    kind: Literal["fact", "allegation", "assessment"]
+    significance: Level
+    risk_flag: bool = Field(description="True if this finding indicates a due-diligence risk.")
+    confidence: Level
+    evidence_ids: list[str] = Field(description="Evidence ids (E#) returned by record_evidence.")
+
+
+class SubReportDraft(BaseModel):
+    task_id: str
+    answer_summary: str = Field(description="Direct answer to the task question in 2-5 sentences.")
+    findings: list[DraftFinding]
+    gaps: list[str] = Field(description="What could not be established.")
+    queries_tried: list[str]
+
+
+class CriticReview(BaseModel):
+    resolved: bool = Field(description="True if the sub-question is adequately answered.")
+    coverage_score: int = Field(description="0-10: how completely the question is answered.")
+    evidence_quality: Literal["strong", "adequate", "weak"]
+    issues: list[str]
+    weak_findings: list[int] = Field(description="0-based indexes of findings with weak/irrelevant evidence.")
+    follow_up_instructions: str
+    suggested_queries: list[str]
+
+
+class SubReport(BaseModel):
+    """Persisted result of one research task."""
+
+    task_id: str
+    answer_summary: str
+    finding_ids: list[str]
+    gaps: list[str]
+    queries_tried: list[str]
+    resolved: bool
+    coverage_score: int
+    evidence_quality: str
+    rounds: int
+    critic_issues: list[str] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------
+# Stage 5a: Verification
+# --------------------------------------------------------------------------
+class FindingVerdict(BaseModel):
+    finding_id: str
+    verdict: Literal["supported", "partial", "unsupported", "contradicted"]
+    confidence: Level
+    note: str
+    additional_evidence_ids: list[str]
+
+
+class VerificationBatch(BaseModel):
+    verdicts: list[FindingVerdict]
+
+
+# --------------------------------------------------------------------------
+# Stage 5b: Synthesis
+# --------------------------------------------------------------------------
+class KeyRisk(BaseModel):
+    title: str
+    severity: Level
+    description: str = Field(description="Explanation citing findings as [F#].")
+    finding_ids: list[str]
+
+
+class ReportSection(BaseModel):
+    heading: str
+    body: str = Field(description="Markdown paragraphs; every factual sentence cites findings as [F#].")
+
+
+class TimelineEntry(BaseModel):
+    date: str
+    event: str
+    finding_ids: list[str]
+
+
+class FinalReport(BaseModel):
+    title: str
+    subject: str
+    overall_risk: Literal["high", "elevated", "moderate", "low", "insufficient_information"]
+    executive_summary: str
+    key_risks: list[KeyRisk]
+    sections: list[ReportSection]
+    timeline: list[TimelineEntry]
+    information_gaps: list[str]
+    excluded_notes: str = Field(description="Low-relevance material intentionally left out, briefly.")
+
+
+# --------------------------------------------------------------------------
+# Storage-side records
+# --------------------------------------------------------------------------
+class SourceRecord(BaseModel):
+    id: str
+    case_id: str
+    url: str
+    final_url: str
+    title: str
+    site: str
+    published: str | None
+    fetched_at: str
+    method: str
+    content_hash: str
+    tier: str
+    path: str
+    chars: int
+    added_by: str = ""
+
+
+class EvidenceRecord(BaseModel):
+    id: str
+    case_id: str
+    source_id: str
+    quote: str
+    char_start: int | None
+    char_end: int | None
+    note: str = ""
+    task_id: str | None = None
+    created_by: str = ""
+
+
+class FindingRecord(BaseModel):
+    id: str
+    case_id: str
+    task_id: str
+    statement: str
+    kind: str
+    significance: str
+    risk_flag: bool
+    confidence: str
+    evidence_ids: list[str]
+    status: str
+    verifier_note: str = ""

@@ -1,0 +1,441 @@
+"""Command-line interface for testing and running investigations.
+
+Examples::
+
+    diligence check                         # config + LLM + search + fetch smoke test
+    diligence search "Hyflux restructuring" --news
+    diligence fetch https://en.wikipedia.org/wiki/Hyflux
+    diligence run "Due diligence on Hyflux Ltd as a potential supplier"
+    diligence run "..." --auto --stop-after brief   # stage-by-stage testing
+    diligence resume <case_id>
+    diligence show <case_id> report
+    diligence ask <case_id> "Who were the auditors?"
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sys
+import warnings
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
+
+warnings.filterwarnings("ignore", message=".*SOCKS support.*")
+
+app = typer.Typer(add_completion=False, help="DiligenceBrief – multi-agent due-diligence research (CLI).")
+console = Console()
+
+KIND_STYLE = {
+    "stage": "bold cyan", "tool_call": "dim", "source": "green", "critic": "magenta",
+    "warning": "yellow", "error": "bold red", "human": "bold blue", "interrupt": "bold blue",
+    "task_done": "bold green", "brief_ready": "bold green", "plan_ready": "bold green",
+    "report_ready": "bold green", "verified": "bold green", "evidence_rejected": "yellow",
+}
+
+
+def _setup_logging(verbose: bool) -> None:
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING,
+                        format="%(levelname)s %(name)s: %(message)s")
+    for noisy in ("httpx", "trafilatura", "ddgs", "primp", "openai", "agents", "pypdf"):
+        logging.getLogger(noisy).setLevel(logging.INFO if verbose else logging.ERROR)
+
+
+def _services(with_llm: bool = True):
+    from .llm import LLMConfigError
+    from .services import Services
+
+    try:
+        return Services.create(with_llm=with_llm)
+    except LLMConfigError as exc:
+        console.print(f"[bold red]{exc}[/]")
+        raise typer.Exit(2)
+
+
+def _print_event(event: dict) -> None:
+    style = KIND_STYLE.get(event["kind"], "")
+    agent = f"[{event['agent']}] " if event.get("agent") else ""
+    console.print(f"  {agent}{event['message']}", style=style, highlight=False, markup=False)
+
+
+# ---------------------------------------------------------------------------
+# Smoke tests and single tools
+# ---------------------------------------------------------------------------
+@app.command()
+def config() -> None:
+    """Show the effective configuration (secrets masked)."""
+    from .config import PROJECT_ROOT, get_settings
+
+    s = get_settings()
+    data = s.model_dump(mode="json")
+    key = s.resolved_api_key()
+    data["llm"]["api_key"] = (key[:6] + "…" + key[-4:]) if key else "(not set)"
+    console.print(f"[bold]Project root:[/] {PROJECT_ROOT}")
+    console.print_json(json.dumps(data))
+
+
+@app.command()
+def check(skip_llm: bool = typer.Option(False, help="Skip the LLM call."),
+          verbose: bool = typer.Option(False, "-v")) -> None:
+    """Smoke-test LLM endpoint, web search and page fetching."""
+    _setup_logging(verbose)
+
+    async def main() -> None:
+        from agents import Agent, Runner
+
+        services = _services(with_llm=not skip_llm)
+        s = services.settings
+        try:
+            if not skip_llm:
+                console.print(f"LLM: model={s.llm.model} api={s.llm.api} base_url={s.llm.base_url or '(OpenAI default)'}")
+                agent = Agent(name="ping", instructions="Reply with exactly: OK", model=s.llm.model)
+                result = await Runner.run(agent, "ping", max_turns=1)
+                console.print(f"  [green]LLM reply:[/] {result.final_output!r}  "
+                              f"tokens={result.context_wrapper.usage.total_tokens}")
+            hits = await services.searcher.search("OpenAI company profile", max_results=3)
+            console.print(f"Search: [green]{len(hits)} hits[/] " + (hits[0].url if hits else ""))
+            doc = await services.fetcher.fetch("https://example.com", use_cache=False)
+            console.print(f"Fetch: [green]{doc.method} HTTP {doc.status}[/] '{doc.title}' {len(doc.text)} chars")
+            console.print(f"Sandbox backend: {s.sandbox.backend}")
+        finally:
+            await services.aclose()
+
+    asyncio.run(main())
+
+
+@app.command()
+def search(query: str, news: bool = typer.Option(False, "--news"), n: int = typer.Option(8, "-n")) -> None:
+    """Run a DDGS web/news search."""
+    _setup_logging(False)
+
+    async def main() -> None:
+        services = _services(with_llm=False)
+        try:
+            hits = await services.searcher.search(query, kind="news" if news else "text", max_results=n)
+            table = Table("#", "Title", "URL", "Date/Source", show_lines=False)
+            for i, h in enumerate(hits, 1):
+                table.add_row(str(i), h.title[:70], h.url, f"{h.date[:10]} {h.source}".strip())
+            console.print(table)
+        finally:
+            await services.aclose()
+
+    asyncio.run(main())
+
+
+@app.command()
+def fetch(url: str, render: bool = typer.Option(False, "--render", help="Force Playwright."),
+          chars: int = typer.Option(1500, help="Characters of text to print.")) -> None:
+    """Fetch a URL and show the extracted text."""
+    _setup_logging(False)
+
+    async def main() -> None:
+        services = _services(with_llm=False)
+        try:
+            from .web.fetch import FetchError
+            from .web.source_tier import classify_source
+
+            try:
+                doc = await services.fetcher.fetch(url, render=render, use_cache=False)
+            except FetchError as exc:
+                console.print(f"[red]Fetch failed:[/] {exc}")
+                raise typer.Exit(1)
+
+            console.print(Panel.fit(
+                f"title: {doc.title}\nfinal_url: {doc.final_url}\nmethod: {doc.method}  status: {doc.status}\n"
+                f"published: {doc.published}  site: {doc.site}  tier: {classify_source(doc.final_url)}\n"
+                f"chars: {len(doc.text)} truncated={doc.truncated}", title="fetched"))
+            console.print(doc.text[:chars], markup=False, highlight=False)
+        finally:
+            await services.aclose()
+
+    asyncio.run(main())
+
+
+# ---------------------------------------------------------------------------
+# Investigation workflow
+# ---------------------------------------------------------------------------
+def _ask_text(label: str, required: bool = True) -> str:
+    while True:
+        value = Prompt.ask(label, default="" if not required else None) or ""
+        if value.strip() or not required:
+            return value.strip()
+
+
+def _handle_interrupt(interrupt) -> dict:
+    """Show an interrupt to the user and collect a decision."""
+    p = interrupt.payload
+    console.rule(f"[bold blue]Human review: {interrupt.kind}")
+    console.print(Markdown(p.get("markdown", "")))
+    console.rule()
+    if interrupt.kind == "confirm_brief":
+        brief = p["brief"]
+        choices = ["confirm", "revise"] + (["select"] if brief.get("candidates") else [])
+        action = Prompt.ask("Action", choices=choices, default="confirm")
+        if action == "confirm":
+            return {"action": "confirm", "notes": _ask_text("Notes for the planner (optional)", required=False)}
+        if action == "select":
+            cands = brief["candidates"]
+            idx = int(Prompt.ask("Candidate number", choices=[str(i) for i in range(1, len(cands) + 1)]))
+            c = cands[idx - 1]
+            return {"action": "revise", "feedback": f"The intended subject is: {c['name']} — {c['description']} "
+                                                    f"({c['distinguishing_facts']}). Re-scope the brief for this entity."}
+        return {"action": "revise", "feedback": _ask_text("What should change in the brief?")}
+    if interrupt.kind == "approve_plan":
+        action = Prompt.ask("Action", choices=["approve", "drop", "revise"], default="approve")
+        if action == "approve":
+            return {"action": "approve"}
+        if action == "drop":
+            ids = _ask_text("Task ids to drop (comma separated)")
+            return {"action": "approve", "drop_tasks": [x.strip().upper() for x in ids.split(",") if x.strip()]}
+        return {"action": "revise", "feedback": _ask_text("How should the plan change?")}
+    if interrupt.kind == "review_report":
+        action = Prompt.ask("Action", choices=["accept", "revise", "research", "rebrief"], default="accept")
+        if action == "accept":
+            return {"action": "accept"}
+        if action == "revise":
+            return {"action": "revise", "instructions": _ask_text("Revision instructions")}
+        if action == "research":
+            qs = _ask_text("Additional questions (separate with ';')")
+            return {"action": "research", "questions": [q.strip() for q in qs.split(";") if q.strip()]}
+        return {"action": "rebrief", "feedback": _ask_text("What was wrong with the scope/subject?")}
+    raise typer.BadParameter(f"unknown interrupt {interrupt.kind}")
+
+
+async def _drive(services, orchestrator, case_id: str) -> None:
+    response = None
+    while True:
+        try:
+            outcome = await orchestrator.advance(case_id, response)
+        except Exception as exc:
+            console.print(f"[bold red]Stage failed:[/] {type(exc).__name__}: {exc}")
+            console.print(f"Progress is saved. Fix the problem and run: [bold]diligence resume {case_id}[/]")
+            _print_usage(services, case_id)
+            raise typer.Exit(1)
+        response = None
+        if outcome.interrupt:
+            response = _handle_interrupt(outcome.interrupt)
+            continue
+        console.print(f"[bold]Case {case_id}:[/] {outcome.status} — {outcome.message}")
+        if outcome.status == "done":
+            latest = services.store.latest_report(case_id)
+            if latest:
+                path = services.settings.case_dir(case_id) / "reports" / f"report_v{latest[0]}.md"
+                console.print(f"Report: [link=file://{path}]{path}[/link]")
+        _print_usage(services, case_id)
+        return
+
+
+def _print_usage(services, case_id: str) -> None:
+    rows = services.store.usage_summary(case_id)
+    if not rows:
+        return
+    table = Table("agent", "runs", "requests", "input tok", "output tok", "total tok", "time (s)", "failures",
+                  title="Token usage")
+    for r in rows:
+        table.add_row(r["agent"], str(r["runs"]), str(r["requests"]), str(r["input_tokens"]), str(r["output_tokens"]),
+                      str(r["total_tokens"]), f"{(r['duration_ms'] or 0) / 1000:.1f}", str(r["failures"]))
+    console.print(table)
+
+
+@app.command()
+def run(
+    request: str = typer.Argument(..., help="Investigation request, e.g. 'Due diligence on Hyflux Ltd'"),
+    auto: bool = typer.Option(False, "--auto", help="Auto-approve all human checkpoints."),
+    stop_after: Optional[str] = typer.Option(None, help="Pause after: brief | plan | research | verify | report"),
+    quiet: bool = typer.Option(False, "-q", help="Hide tool-call events."),
+    verbose: bool = typer.Option(False, "-v"),
+) -> None:
+    """Start a new investigation (interactive human-in-the-loop by default)."""
+    _setup_logging(verbose)
+    from .workflow.orchestrator import Orchestrator, OutOfScope
+
+    async def main() -> None:
+        services = _services()
+        services.events.subscribe(lambda e: None if (quiet and e["kind"] == "tool_call") else _print_event(e))
+        orch = Orchestrator(services, auto=auto, stop_after=stop_after)
+        try:
+            try:
+                case_id = await orch.start(request)
+            except OutOfScope as exc:
+                console.print(f"[yellow]{exc}[/]")
+                return
+            except Exception as exc:
+                console.print(f"[bold red]Intake failed:[/] {type(exc).__name__}: {exc}")
+                raise typer.Exit(1)
+            console.print(f"[bold]Case id:[/] {case_id}")
+            await _drive(services, orch, case_id)
+        finally:
+            await services.aclose()
+
+    asyncio.run(main())
+
+
+@app.command()
+def resume(
+    case_id: str,
+    auto: bool = typer.Option(False, "--auto"),
+    stop_after: Optional[str] = typer.Option(None),
+    quiet: bool = typer.Option(False, "-q"),
+    verbose: bool = typer.Option(False, "-v"),
+) -> None:
+    """Resume a case from its persisted state."""
+    _setup_logging(verbose)
+    from .workflow.orchestrator import Orchestrator
+
+    async def main() -> None:
+        services = _services()
+        services.events.subscribe(lambda e: None if (quiet and e["kind"] == "tool_call") else _print_event(e))
+        try:
+            await _drive(services, Orchestrator(services, auto=auto, stop_after=stop_after), case_id)
+        finally:
+            await services.aclose()
+
+    asyncio.run(main())
+
+
+@app.command()
+def cases(limit: int = typer.Option(20, "-n")) -> None:
+    """List investigations."""
+    services = _services(with_llm=False)
+    table = Table("case id", "title", "status", "tokens", "created")
+    for c in services.store.list_cases(limit):
+        table.add_row(c["id"], c["title"][:50], c["status"], str(c["total_tokens"]), c["created_at"][:19])
+    console.print(table)
+
+
+@app.command()
+def show(
+    case_id: str,
+    what: str = typer.Argument("summary", help="summary|brief|plan|tasks|findings|sources|evidence|report|usage|events"),
+) -> None:
+    """Inspect a case."""
+    from .render import render_brief, render_plan
+
+    services = _services(with_llm=False)
+    store = services.store
+    case = store.get_case(case_id)
+    if not case:
+        console.print(f"[red]unknown case {case_id}[/]")
+        raise typer.Exit(1)
+    if what == "summary":
+        console.print(Panel.fit(
+            f"{case['title']}\nstatus: {case['status']}\ntokens: {case['total_tokens']}\nrequest: {case['request']}",
+            title=case_id))
+        for t in store.list_tasks(case_id):
+            r = t["result"]
+            console.print(f"  {t['id']} [{t['status']}] {t['task'].title}"
+                          + (f" — {len(r.finding_ids)} findings, coverage {r.coverage_score}/10" if r else "")
+                          + (f" — {t['error']}" if t["error"] else ""))
+    elif what == "brief":
+        b = store.latest_brief(case_id)
+        console.print(Markdown(render_brief(b[1])) if b else "no brief")
+    elif what == "plan":
+        p = store.latest_plan(case_id)
+        console.print(Markdown(render_plan(p[1])) if p else "no plan")
+    elif what == "tasks":
+        for t in store.list_tasks(case_id):
+            console.print(Panel(t["result"].model_dump_json(indent=1) if t["result"] else t["status"],
+                                title=f"{t['id']} {t['task'].title}"))
+    elif what == "findings":
+        table = Table("id", "task", "status", "conf", "kind", "risk", "statement", "evidence")
+        for f in store.list_findings(case_id):
+            table.add_row(f.id, f.task_id, f.status, f.confidence, f.kind, "⚠" if f.risk_flag else "",
+                          f.statement, ",".join(f.evidence_ids))
+        console.print(table)
+    elif what == "sources":
+        table = Table("id", "tier", "method", "chars", "title", "url")
+        for s in store.list_sources(case_id):
+            table.add_row(s.id, s.tier, s.method, str(s.chars), s.title[:50], s.final_url)
+        console.print(table)
+    elif what == "evidence":
+        for e in store.list_evidence(case_id):
+            console.print(f"[bold]{e.id}[/] ({e.source_id}, {e.created_by}) {e.note}\n   “{e.quote[:300]}”", highlight=False)
+    elif what == "report":
+        r = store.latest_report(case_id)
+        console.print(Markdown(r[2]) if r else "no report")
+    elif what == "usage":
+        _print_usage(services, case_id)
+    elif what == "events":
+        for e in store.list_events(case_id):
+            console.print(f"{e['ts'][11:19]} {e['kind']:<12} {e['agent']:<16} {e['message']}", highlight=False, markup=False)
+    else:
+        console.print(f"[red]unknown view {what}[/]")
+
+
+@app.command()
+def export(case_id: str, out: Path = typer.Option(None, "-o", help="Output .md path")) -> None:
+    """Export the latest report as Markdown."""
+    services = _services(with_llm=False)
+    r = services.store.latest_report(case_id)
+    if not r:
+        console.print("[red]no report yet[/]")
+        raise typer.Exit(1)
+    out = out or Path(f"{case_id}_report_v{r[0]}.md")
+    out.write_text(r[2], "utf-8")
+    console.print(f"written {out}")
+
+
+@app.command()
+def ask(case_id: str, question: str, verbose: bool = typer.Option(False, "-v")) -> None:
+    """Ask a follow-up question about a case (conversation memory in sessions.db)."""
+    _setup_logging(verbose)
+    from .roles.qa import ask as qa_ask
+
+    async def main() -> None:
+        services = _services()
+        services.events.subscribe(_print_event)
+        try:
+            answer = await qa_ask(services, case_id, question)
+            console.print(Markdown(str(answer)))
+        finally:
+            await services.aclose()
+
+    asyncio.run(main())
+
+
+@app.command("sandbox-test")
+def sandbox_test(command: str = typer.Option("python3 -c 'import platform; print(platform.platform())' && ls -la",
+                                             "--cmd")) -> None:
+    """Ask a sandboxed agent to run a shell command (checks the configured sandbox backend)."""
+    _setup_logging(False)
+
+    async def main() -> None:
+        from agents import Runner
+
+        services = _services()
+        try:
+            if not services.sandbox.enabled:
+                console.print("[yellow]sandbox.backend is 'none'; set DILIGENCE_SANDBOX__BACKEND=unix_local or docker[/]")
+                return
+            case_dir = services.settings.data_dir / "sandbox-test"
+            (case_dir / "library").mkdir(parents=True, exist_ok=True)
+            (case_dir / "library" / "S0.txt").write_text("sandbox library mount works\n")
+            agent = services.sandbox.build_agent(
+                name="sandbox_probe", instructions="Run the requested command with exec_command and report its output verbatim.",
+                model=services.settings.llm.model)
+            cfg = services.sandbox.run_config(case_dir / "workspace", case_dir / "library")
+            from agents import RunConfig
+
+            result = await Runner.run(agent, f"Run: {command} ; then: cat library/S0.txt", max_turns=6,
+                                      run_config=RunConfig(sandbox=cfg))
+            console.print(result.final_output)
+        finally:
+            await services.aclose()
+
+    asyncio.run(main())
+
+
+def main() -> None:  # entry point for `diligence`
+    app()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,363 @@
+"""Investigation orchestrator: a persisted, resumable state machine.
+
+Control flow between stages is deterministic code (cheaper and more robust
+than letting an LLM route); each stage *inside* is an LLM agent.
+
+::
+
+    NEW ─► BRIEFING ─► AWAIT_BRIEF ──confirm──► PLANNING ─► AWAIT_PLAN ──approve──► RESEARCHING
+             ▲            │revise                  ▲           │revise                 │
+             └────────────┘                        └───────────┘                       ▼
+             ▲                                                                     VERIFYING
+             │ rebrief                                                                 │
+           AWAIT_REVIEW ◄──────────────── SYNTHESIZING ◄───────────────────────────────┘
+             │accept   │revise ─► SYNTHESIZING     │research(questions) ─► planner(extend) ─► RESEARCHING
+             ▼
+            DONE
+
+Human-in-the-loop checkpoints are *interrupts*: ``advance()`` persists an open
+interrupt and returns; the caller (CLI now, web API later) shows it to the
+user and calls ``advance(case_id, response)`` with the decision. Because every
+stage result is stored, a crashed or stopped case can be resumed at any time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..render import render_brief, render_plan, render_report
+from ..roles.brief import run_brief
+from ..roles.intake import classify_request
+from ..roles.planner import run_planner
+from ..roles.runner import BudgetExceeded
+from ..roles.synthesizer import run_synthesis
+from ..roles.verifier import run_verification
+from ..roles.worker import run_task
+from ..schemas import IntakeDecision
+from ..storage.store import CaseStatus as S
+
+STAGES = ("brief", "plan", "research", "verify", "report")
+_PAUSE_AT = {"brief": S.PLANNING, "plan": S.RESEARCHING, "research": S.VERIFYING, "verify": S.SYNTHESIZING}
+
+
+@dataclass
+class Interrupt:
+    id: int
+    kind: str                      # confirm_brief | approve_plan | review_report
+    payload: dict[str, Any]
+    actions: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Outcome:
+    case_id: str
+    status: str
+    interrupt: Interrupt | None = None
+    paused: bool = False
+    message: str = ""
+
+
+class OutOfScope(Exception):
+    def __init__(self, decision: IntakeDecision):
+        super().__init__(decision.reply or "Request is out of scope.")
+        self.decision = decision
+
+
+ACTIONS = {
+    "confirm_brief": ["confirm", "revise"],
+    "approve_plan": ["approve", "revise"],
+    "review_report": ["accept", "revise", "research", "rebrief"],
+}
+
+
+class Orchestrator:
+    def __init__(self, services, *, auto: bool = False, stop_after: str | None = None):
+        if stop_after and stop_after not in STAGES:
+            raise ValueError(f"stop_after must be one of {STAGES}")
+        self.services = services
+        self.store = services.store
+        self.wf = services.settings.workflow
+        self.auto = auto
+        self.stop_after = stop_after
+
+    # ------------------------------------------------------------------ start
+    async def start(self, request: str) -> str:
+        """Classify the request and create a case. Raises :class:`OutOfScope`."""
+        decision = await classify_request(self.services, request)
+        if decision.intent != "new_investigation" or not decision.subject:
+            raise OutOfScope(decision)
+        case_id = self.store.create_case(request, title=decision.subject)
+        self.store.update_meta(case_id, intake=decision.model_dump())
+        self._emit(case_id, "case_created", f"case {case_id} created for '{decision.subject}'",
+                   data=decision.model_dump())
+        return case_id
+
+    # ---------------------------------------------------------------- advance
+    async def advance(self, case_id: str, response: dict[str, Any] | None = None) -> Outcome:
+        """Run the workflow until it needs human input, pauses, or finishes."""
+        while True:
+            case = self.store.get_case(case_id)
+            if case is None:
+                raise KeyError(f"unknown case {case_id}")
+            status = case["status"]
+            if self.stop_after and _PAUSE_AT.get(self.stop_after) == status:
+                return Outcome(case_id, status, paused=True, message=f"paused after stage '{self.stop_after}'")
+
+            if status in (S.NEW, S.BRIEFING):
+                if (out := await self._brief(case_id)) is not None:
+                    return out
+            elif status == S.AWAIT_BRIEF:
+                if response is None:
+                    return self._pending(case_id, status)
+                self._on_brief_response(case_id, response)
+                response = None
+            elif status == S.PLANNING:
+                if (out := await self._plan(case_id)) is not None:
+                    return out
+            elif status == S.AWAIT_PLAN:
+                if response is None:
+                    return self._pending(case_id, status)
+                self._on_plan_response(case_id, response)
+                response = None
+            elif status == S.RESEARCHING:
+                await self._research(case_id)
+            elif status == S.VERIFYING:
+                await self._verify(case_id)
+            elif status == S.SYNTHESIZING:
+                if (out := await self._synthesize(case_id)) is not None:
+                    return out
+                if self.stop_after == "report":
+                    return Outcome(case_id, self.store.get_case(case_id)["status"], paused=True,
+                                   message="paused after stage 'report'")
+            elif status == S.AWAIT_REVIEW:
+                if response is None:
+                    return self._pending(case_id, status)
+                await self._on_review_response(case_id, response)
+                response = None
+            elif status == S.DONE:
+                return Outcome(case_id, status, message="investigation complete")
+            else:
+                return Outcome(case_id, status, message=f"case is in state {status}")
+
+    # ----------------------------------------------------------------- stages
+    async def _brief(self, case_id: str) -> Outcome | None:
+        self.store.set_status(case_id, S.BRIEFING)
+        self._emit(case_id, "stage", "research brief: scoping the subject", stage="briefing")
+        case = self.store.get_case(case_id)
+        meta = self.store.get_meta(case_id)
+        intake = IntakeDecision(**meta["intake"]) if meta.get("intake") else None
+        feedback = meta.get("brief_feedback", "")
+        previous = self.store.latest_brief(case_id)
+        brief = await run_brief(
+            self.services, case_id, case["request"], intake=intake, feedback=feedback,
+            previous=previous[1] if (previous and feedback) else None,
+        )
+        version = self.store.save_brief(case_id, brief, user_notes=feedback)
+        self.store.set_title(case_id, brief.subject_name)
+        self.store.update_meta(case_id, brief_feedback=None)
+        self.store.set_status(case_id, S.AWAIT_BRIEF)
+        self._emit(case_id, "brief_ready", f"brief v{version} ready (ambiguous={brief.is_ambiguous})", stage="briefing")
+        if self.wf.confirm_brief and not self.auto:
+            return self._interrupt(case_id, "confirm_brief", {
+                "version": version, "brief": brief.model_dump(), "markdown": render_brief(brief),
+            })
+        self._on_brief_response(case_id, {"action": "confirm", "notes": ""}, auto=True)
+        return None
+
+    def _on_brief_response(self, case_id: str, response: dict[str, Any], auto: bool = False) -> None:
+        action = response.get("action")
+        text = (response.get("notes") or response.get("feedback") or "").strip()
+        version, _, _, _ = self.store.latest_brief(case_id)
+        if action == "confirm":
+            self.store.confirm_brief(case_id, version, text)
+            self.store.update_meta(case_id, user_notes=text or None)
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, S.PLANNING)
+            self._emit(case_id, "human", f"brief v{version} confirmed" + (" (auto)" if auto else ""),
+                       stage="briefing", data={"notes": text})
+        elif action == "revise":
+            if not text:
+                raise ValueError("revise requires feedback text")
+            self.store.update_meta(case_id, brief_feedback=text)
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, S.BRIEFING)
+            self._emit(case_id, "human", "brief revision requested", stage="briefing", data={"feedback": text})
+        else:
+            raise ValueError(f"unknown brief action {action!r}; expected one of {ACTIONS['confirm_brief']}")
+
+    async def _plan(self, case_id: str) -> Outcome | None:
+        self._emit(case_id, "stage", "planning research tasks", stage="planning")
+        _, brief, _, _ = self.store.latest_brief(case_id)
+        meta = self.store.get_meta(case_id)
+        notes = "\n".join(x for x in (meta.get("user_notes", ""), meta.get("plan_feedback", "")) if x)
+        plan = await run_planner(self.services, case_id, brief, user_notes=notes)
+        version = self.store.save_plan(case_id, plan)
+        self.store.update_meta(case_id, plan_feedback=None)
+        self.store.set_status(case_id, S.AWAIT_PLAN)
+        self._emit(case_id, "plan_ready", f"plan v{version}: {len(plan.tasks)} tasks", stage="planning")
+        if self.wf.approve_plan and not self.auto:
+            return self._interrupt(case_id, "approve_plan", {
+                "version": version, "plan": plan.model_dump(), "markdown": render_plan(plan),
+            })
+        self._on_plan_response(case_id, {"action": "approve"}, auto=True)
+        return None
+
+    def _on_plan_response(self, case_id: str, response: dict[str, Any], auto: bool = False) -> None:
+        action = response.get("action")
+        version, plan, _ = self.store.latest_plan(case_id)
+        if action == "approve":
+            drop = set(response.get("drop_tasks") or [])
+            tasks = [t for t in plan.tasks if t.id not in drop]
+            self.store.approve_plan(case_id, version)
+            self.store.reset_research(case_id)
+            self.store.upsert_tasks(case_id, version, tasks)
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, S.RESEARCHING)
+            self._emit(case_id, "human", f"plan v{version} approved with {len(tasks)} tasks" + (" (auto)" if auto else ""),
+                       stage="planning", data={"dropped": sorted(drop)})
+        elif action == "revise":
+            text = (response.get("feedback") or response.get("notes") or "").strip()
+            if not text:
+                raise ValueError("revise requires feedback text")
+            self.store.update_meta(case_id, plan_feedback=text)
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, S.PLANNING)
+            self._emit(case_id, "human", "plan revision requested", stage="planning", data={"feedback": text})
+        else:
+            raise ValueError(f"unknown plan action {action!r}; expected one of {ACTIONS['approve_plan']}")
+
+    async def _research(self, case_id: str) -> None:
+        _, brief, _, _ = self.store.latest_brief(case_id)
+        pending = self.store.list_tasks(case_id, status="pending") + self.store.list_tasks(case_id, status="running")
+        self._emit(case_id, "stage", f"researching {len(pending)} task(s)", stage="research")
+        sem = asyncio.Semaphore(self.wf.max_parallel_workers)
+
+        async def work(row: dict) -> None:
+            task = row["task"]
+            async with sem:
+                try:
+                    await run_task(self.services, case_id, brief, task)
+                except BudgetExceeded as exc:
+                    self.store.update_task(case_id, task.id, status="skipped", error=str(exc))
+                    self._emit(case_id, "warning", f"{task.id} skipped: {exc}", stage="research")
+                except Exception as exc:
+                    self.store.update_task(case_id, task.id, status="failed", error=f"{type(exc).__name__}: {exc}")
+                    self._emit(case_id, "error", f"{task.id} failed: {type(exc).__name__}: {exc}", stage="research")
+
+        await asyncio.gather(*(work(r) for r in pending))
+        self.store.set_status(case_id, S.VERIFYING)
+
+    async def _verify(self, case_id: str) -> None:
+        _, brief, _, _ = self.store.latest_brief(case_id)
+        self._emit(case_id, "stage", "fact-checking findings", stage="verifying")
+        stats = await run_verification(self.services, case_id, brief)
+        self._emit(case_id, "verified", f"verification: {stats}", stage="verifying", data=stats)
+        self.store.set_status(case_id, S.SYNTHESIZING)
+
+    async def _synthesize(self, case_id: str) -> Outcome | None:
+        _, brief, _, _ = self.store.latest_brief(case_id)
+        meta = self.store.get_meta(case_id)
+        instructions = meta.get("revision_instructions", "")
+        previous = self.store.latest_report(case_id)
+        self._emit(case_id, "stage", "writing report" + (" (revision)" if instructions else ""), stage="synthesizing")
+        report = await run_synthesis(
+            self.services, case_id, brief, instructions=instructions,
+            previous=previous[1] if previous else None, language=self.wf.report_language,
+        )
+        version_hint = (previous[0] + 1) if previous else 1
+        markdown = render_report(self.store, case_id, report, version_hint)
+        version = self.store.save_report(case_id, report, markdown)
+        self.store.update_meta(case_id, revision_instructions=None)
+        self._write_report_file(case_id, version, markdown)
+        self.store.set_status(case_id, S.AWAIT_REVIEW)
+        self._emit(case_id, "report_ready", f"report v{version} ready (overall risk: {report.overall_risk})",
+                   stage="synthesizing")
+        if self.wf.review_report and not self.auto:
+            return self._interrupt(case_id, "review_report", {
+                "version": version, "markdown": markdown, "overall_risk": report.overall_risk,
+            })
+        await self._on_review_response(case_id, {"action": "accept"}, auto=True)
+        return None
+
+    async def _on_review_response(self, case_id: str, response: dict[str, Any], auto: bool = False) -> None:
+        action = response.get("action")
+        text = (response.get("feedback") or response.get("instructions") or "").strip()
+        version = self.store.latest_report(case_id)[0]
+        if action == "accept":
+            self.store.accept_report(case_id, version)
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, S.DONE)
+            self._emit(case_id, "human", f"report v{version} accepted" + (" (auto)" if auto else ""), stage="review")
+        elif action == "revise":
+            if not text:
+                raise ValueError("revise requires instructions")
+            self.store.update_meta(case_id, revision_instructions=text)
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, S.SYNTHESIZING)
+            self._emit(case_id, "human", "report revision requested", stage="review", data={"instructions": text})
+        elif action == "research":
+            questions = response.get("questions") or ([text] if text else [])
+            if not questions:
+                raise ValueError("research requires at least one question")
+            _, brief, _, _ = self.store.latest_brief(case_id)
+            existing = [t["task"] for t in self.store.list_tasks(case_id)]
+            self._emit(case_id, "human", f"additional research requested: {questions}", stage="review")
+            extension = await run_planner(self.services, case_id, brief, extra_questions=questions, existing=existing)
+            plan_version = self.store.latest_plan(case_id)[0]
+            self.store.upsert_tasks(case_id, plan_version, extension.tasks)
+            self.store.update_meta(case_id, revision_instructions=f"Integrate the new research on: {'; '.join(questions)}")
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, S.RESEARCHING)
+        elif action == "rebrief":
+            if not text:
+                raise ValueError("rebrief requires feedback")
+            self.store.reset_research(case_id)
+            self.store.update_meta(case_id, brief_feedback=text)
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, S.BRIEFING)
+            self._emit(case_id, "human", "returning to research brief", stage="review", data={"feedback": text})
+        else:
+            raise ValueError(f"unknown review action {action!r}; expected one of {ACTIONS['review_report']}")
+
+    # ---------------------------------------------------------------- helpers
+    def _interrupt(self, case_id: str, kind: str, payload: dict[str, Any]) -> Outcome:
+        existing = self.store.pending_interrupt(case_id)
+        if existing:
+            self.store.resolve_interrupt(existing["id"], {"action": "superseded"})
+        interrupt_id = self.store.open_interrupt(case_id, kind, payload)
+        self._emit(case_id, "interrupt", f"waiting for human: {kind}", data={"interrupt_id": interrupt_id})
+        status = self.store.get_case(case_id)["status"]
+        return Outcome(case_id, status, interrupt=Interrupt(interrupt_id, kind, payload, ACTIONS[kind]))
+
+    def _pending(self, case_id: str, status: str) -> Outcome:
+        pending = self.store.pending_interrupt(case_id)
+        if pending is None:  # e.g. config changed while paused: rebuild the checkpoint
+            kind = {S.AWAIT_BRIEF: "confirm_brief", S.AWAIT_PLAN: "approve_plan", S.AWAIT_REVIEW: "review_report"}[status]
+            return self._interrupt(case_id, kind, self._payload_for(case_id, kind))
+        kind = pending["kind"]
+        return Outcome(case_id, status, interrupt=Interrupt(pending["id"], kind, pending["payload"], ACTIONS[kind]))
+
+    def _payload_for(self, case_id: str, kind: str) -> dict[str, Any]:
+        if kind == "confirm_brief":
+            v, brief, _, _ = self.store.latest_brief(case_id)
+            return {"version": v, "brief": brief.model_dump(), "markdown": render_brief(brief)}
+        if kind == "approve_plan":
+            v, plan, _ = self.store.latest_plan(case_id)
+            return {"version": v, "plan": plan.model_dump(), "markdown": render_plan(plan)}
+        v, report, md, _ = self.store.latest_report(case_id)
+        return {"version": v, "markdown": md, "overall_risk": report.overall_risk}
+
+    def _resolve(self, case_id: str, response: dict[str, Any]) -> None:
+        pending = self.store.pending_interrupt(case_id)
+        if pending:
+            self.store.resolve_interrupt(pending["id"], response)
+
+    def _write_report_file(self, case_id: str, version: int, markdown: str) -> None:
+        path = self.services.settings.case_dir(case_id) / "reports" / f"report_v{version}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(markdown, "utf-8")
+
+    def _emit(self, case_id: str, kind: str, message: str, *, stage: str = "", data: dict | None = None) -> None:
+        self.services.events.emit(case_id, kind, message, stage=stage, agent="orchestrator", data=data)

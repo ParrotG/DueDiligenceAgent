@@ -1,0 +1,211 @@
+"""Stage 4 – Research worker: researcher <-> critic feedback loop for one task.
+
+Round structure::
+
+    researcher (tools: search / fetch / library / record_evidence [/ sandbox shell])
+        -> SubReportDraft
+    deterministic check: drop evidence ids that do not exist
+    critic (no tools; sees the draft and the quoted evidence)
+        -> CriticReview (resolved? weak findings? follow-up queries)
+    repeat until resolved or ``worker_max_rounds`` reached
+
+The final draft's findings are persisted with status ``draft`` for the verifier.
+"""
+
+from __future__ import annotations
+
+from agents import Agent
+
+from ..llm import model_settings
+from ..schemas import (
+    CriticReview,
+    EvidenceRecord,
+    FindingRecord,
+    ResearchBrief,
+    ResearchTask,
+    SubReport,
+    SubReportDraft,
+)
+from .context import AgentContext
+from .prompts import CRITIC, RESEARCHER, build_instructions
+from .runner import run_agent
+from .tools import RESEARCH_TOOLS
+
+
+def build_researcher_agent(services) -> Agent[AgentContext]:
+    settings = services.settings
+    kwargs = dict(
+        name="researcher",
+        instructions=build_instructions(RESEARCHER),
+        model=settings.llm.model_for("researcher"),
+        model_settings=model_settings(settings),
+        tools=list(RESEARCH_TOOLS),
+        output_type=SubReportDraft,
+    )
+    if services.sandbox.enabled:
+        return services.sandbox.build_agent(**kwargs)
+    return Agent[AgentContext](**kwargs)
+
+
+def build_critic_agent(settings) -> Agent[AgentContext]:
+    return Agent[AgentContext](
+        name="critic",
+        instructions=build_instructions(CRITIC),
+        model=settings.llm.model_for("critic"),
+        model_settings=model_settings(settings),
+        output_type=CriticReview,
+    )
+
+
+def brief_digest(brief: ResearchBrief) -> str:
+    """Compact subject profile shared with workers (keeps prompts small)."""
+    aliases = ", ".join(a.name for a in brief.aliases[:12]) or "-"
+    ids = ", ".join(f"{i.scheme}: {i.value}" for i in brief.identifiers[:6]) or "-"
+    related = "; ".join(f"{r.name} ({r.relation})" for r in brief.related_entities[:10]) or "-"
+    return (
+        f"Subject: {brief.subject_name} ({brief.entity_type}; {brief.jurisdiction}; HQ {brief.headquarters})\n"
+        f"Website: {brief.website or '-'} | Industry: {brief.industry or '-'}\n"
+        f"Identifiers: {ids}\nAliases: {aliases}\nRelated: {related}\n"
+        f"Summary: {brief.summary}\n"
+        f"Investigation purpose: {brief.investigation_purpose or '-'}"
+    )
+
+
+def _task_block(task: ResearchTask) -> str:
+    return (
+        f"Task {task.id} [{task.dimension}, priority {task.priority}]: {task.title}\n"
+        f"Question: {task.question}\nSuccess criteria: {task.success_criteria}\n"
+        f"Seed queries: {'; '.join(task.seed_queries)}"
+    )
+
+
+def _researcher_input(
+    brief: ResearchBrief, task: ResearchTask, draft: SubReportDraft | None, review: CriticReview | None, round_no: int
+) -> str:
+    parts = ["## Subject profile\n" + brief_digest(brief), "## Your task\n" + _task_block(task)]
+    if draft is not None and review is not None:
+        parts.append(f"## Your previous draft (round {round_no - 1})\n" + draft.model_dump_json(indent=1))
+        parts.append(
+            "## Critic feedback\n"
+            f"coverage {review.coverage_score}/10, evidence {review.evidence_quality}\n"
+            f"Issues: {'; '.join(review.issues) or '-'}\n"
+            f"Weak findings (indexes): {review.weak_findings}\n"
+            f"Instructions: {review.follow_up_instructions}\n"
+            f"Suggested queries: {'; '.join(review.suggested_queries)}\n"
+            "Produce an improved, complete draft (keep good findings, fix or drop weak ones)."
+        )
+    parts.append(f"Set task_id to {task.id}.")
+    return "\n\n".join(parts)
+
+
+def _evidence_lines(services, case_id: str, evidence_ids: list[str], ev_map: dict[str, EvidenceRecord]) -> list[str]:
+    lines = []
+    for eid in evidence_ids:
+        ev = ev_map.get(eid)
+        if not ev:
+            lines.append(f"    {eid}: (unknown evidence id)")
+            continue
+        src = services.store.get_source(case_id, ev.source_id)
+        meta = f"{ev.source_id} {src.tier} {src.site} {src.published or ''}".strip() if src else ev.source_id
+        lines.append(f"    {eid} [{meta}]: \"{ev.quote[:500]}\"")
+    return lines
+
+
+def _critic_input(services, case_id: str, brief: ResearchBrief, task: ResearchTask, draft: SubReportDraft,
+                  ev_map: dict[str, EvidenceRecord]) -> str:
+    lines = [
+        "## Subject profile\n" + brief_digest(brief),
+        "## Task\n" + _task_block(task),
+        "## Draft answer\n" + draft.answer_summary,
+        "## Findings",
+    ]
+    for i, f in enumerate(draft.findings):
+        lines.append(f"[{i}] ({f.kind}, significance {f.significance}, confidence {f.confidence}, "
+                     f"risk={f.risk_flag}) {f.statement}")
+        lines.extend(_evidence_lines(services, case_id, f.evidence_ids, ev_map) or ["    (no evidence)"])
+    lines.append("## Gaps reported\n" + ("; ".join(draft.gaps) or "-"))
+    lines.append("## Queries tried\n" + ("; ".join(draft.queries_tried) or "-"))
+    return "\n".join(lines)
+
+
+async def run_task(services, case_id: str, brief: ResearchBrief, task: ResearchTask) -> SubReport:
+    store = services.store
+    wf = services.settings.workflow
+    store.update_task(case_id, task.id, status="running")
+    ctx = AgentContext.for_role(services, case_id, role="researcher", stage="research", task_id=task.id)
+    critic_ctx = AgentContext.for_role(services, case_id, role="critic", stage="research", task_id=task.id)
+    researcher = build_researcher_agent(services)
+    critic = build_critic_agent(services.settings)
+    sandbox_cfg = None
+    if services.sandbox.enabled:
+        sandbox_cfg = services.sandbox.run_config(
+            workspace_dir=services.settings.case_dir(case_id) / "workspaces" / task.id,
+            library_dir=services.library.library_dir(case_id),
+        )
+
+    draft: SubReportDraft | None = None
+    review: CriticReview | None = None
+    rounds = 0
+    for round_no in range(1, wf.worker_max_rounds + 1):
+        rounds = round_no
+        ctx.reset_budget()
+        ctx.emit("stage", f"{task.id} round {round_no}: researching")
+        draft = await run_agent(
+            ctx, researcher, _researcher_input(brief, task, draft, review, round_no),
+            max_turns=wf.researcher_max_turns, sandbox_config=sandbox_cfg,
+        )
+        ev_map = {e.id: e for e in store.list_evidence(case_id)}
+        for f in draft.findings:
+            f.evidence_ids = [e for e in dict.fromkeys(f.evidence_ids) if e in ev_map]
+        review = await run_agent(
+            critic_ctx, critic, _critic_input(services, case_id, brief, task, draft, ev_map),
+            max_turns=wf.critic_max_turns,
+        )
+        ctx.emit(
+            "critic",
+            f"{task.id} round {round_no}: coverage {review.coverage_score}/10, evidence "
+            f"{review.evidence_quality}, resolved={review.resolved}",
+            {"issues": review.issues},
+        )
+        if review.resolved:
+            break
+
+    assert draft is not None and review is not None
+    store.delete_findings_for_task(case_id, task.id)
+    finding_ids: list[str] = []
+    dropped = 0
+    weak = set(review.weak_findings)
+    for i, f in enumerate(draft.findings):
+        if not f.evidence_ids:
+            dropped += 1
+            continue
+        fid = store.next_id(case_id, "F")
+        store.insert_finding(
+            FindingRecord(
+                id=fid, case_id=case_id, task_id=task.id, statement=f.statement, kind=f.kind,
+                significance=f.significance, risk_flag=f.risk_flag,
+                confidence="low" if i in weak else f.confidence,
+                evidence_ids=f.evidence_ids, status="draft",
+                verifier_note="critic: weak evidence" if i in weak else "",
+            )
+        )
+        finding_ids.append(fid)
+    gaps = list(draft.gaps)
+    if dropped:
+        gaps.append(f"{dropped} draft finding(s) discarded for lacking recorded evidence")
+        ctx.emit("warning", f"{task.id}: dropped {dropped} finding(s) without evidence")
+    report = SubReport(
+        task_id=task.id,
+        answer_summary=draft.answer_summary,
+        finding_ids=finding_ids,
+        gaps=gaps,
+        queries_tried=list(dict.fromkeys(draft.queries_tried + ctx.queries)),
+        resolved=review.resolved,
+        coverage_score=review.coverage_score,
+        evidence_quality=review.evidence_quality,
+        rounds=rounds,
+        critic_issues=review.issues,
+    )
+    store.update_task(case_id, task.id, status="done", result=report, rounds=rounds)
+    ctx.emit("task_done", f"{task.id} done: {len(finding_ids)} findings, coverage {review.coverage_score}/10")
+    return report

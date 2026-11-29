@@ -1,0 +1,41 @@
+[project]
+name = "diligence"
+version = "0.1.0"
+description = "DiligenceBrief: multi-agent due-diligence research system (backend)"
+readme = "README.md"
+authors = [
+    { name = "ParrotG", email = "gushucheng1@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "ddgs>=9.16.1",
+    "docker>=7.2.0",
+    "httpx>=0.29.0",
+    "openai-agents>=0.26.0",
+    "playwright>=1.65.2",
+    "pydantic-settings>=2.16.3",
+    "pypdf>=7.2.0",
+    "python-dotenv>=1.2.4",
+    "rich>=15.0.0",
+    "trafilatura>=2.4.0",
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+diligence = "diligence:main"
+
+[build-system]
+requires = ["uv_build>=0.9.21,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore:.*SOCKS.*"]

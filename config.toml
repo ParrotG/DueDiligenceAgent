@@ -1,0 +1,106 @@
+# DiligenceBrief global configuration (non-secret defaults).
+#
+# Secrets (API keys) belong in `.env.local` at the project root, never here.
+# Any value below can be overridden with an environment variable using the
+# `DILIGENCE_` prefix and `__` as the nesting delimiter, e.g.
+#   DILIGENCE_LLM__MODEL=gpt-5-mini
+#   DILIGENCE_WORKFLOW__MAX_TASKS=4
+
+[llm]
+# OpenAI-compatible endpoint. Leave empty to use the official OpenAI endpoint.
+base_url = "https://api.deepseek.com"
+# "chat_completions" works with any OpenAI-compatible provider;
+# "responses" only works with the official OpenAI Responses API.
+api = "chat_completions"
+# Default model for every agent role (override per role below).
+model = "deepseek-flash"
+# Optional sampling temperature; leave unset for reasoning models that reject it.
+# temperature = 0.2
+request_timeout_s = 120
+max_retries = 3
+
+[llm.role_models]
+# Per-role model overrides; empty string = use llm.model.
+intake = ""
+brief = ""
+planner = ""
+researcher = ""
+critic = ""
+verifier = ""
+synthesizer = ""
+
+[search]
+# DDGS backend: "auto" lets ddgs rotate between engines.
+backend = "auto"
+region = "us-en"
+safesearch = "moderate"
+max_results = 8
+# Minimum seconds between two search calls (politeness / rate-limit protection).
+min_interval_s = 1.0
+retries = 2
+
+[fetch]
+timeout_s = 20
+max_bytes = 8_000_000
+# Extracted text is truncated to this many characters before entering the library.
+max_chars = 60_000
+min_text_chars = 400          # below this, the static fetch is treated as failed
+playwright_enabled = true     # fallback renderer for JS-heavy pages (only when needed)
+playwright_timeout_s = 30
+cache_ttl_hours = 72
+concurrency = 4
+user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 DiligenceBrief/0.1"
+blocked_domains = ["facebook.com", "instagram.com", "tiktok.com", "pinterest.com"]
+# Per-domain User-Agent overrides. SEC EDGAR rejects requests without a contact address
+# (https://www.sec.gov/os/accessing-edgar-data); put your own contact e-mail here.
+[fetch.domain_user_agents]
+"sec.gov" = "DiligenceBrief research prototype contact@example.com"
+
+[storage]
+# Relative paths are resolved against the project root.
+data_dir = "data"
+cases_db = "cases.db"
+sessions_db = "sessions.db"
+
+[workflow]
+# Language of the final report.
+report_language = "English"
+# Human-in-the-loop checkpoints (the CLI `--auto` flag bypasses them).
+confirm_brief = true
+approve_plan = true
+review_report = true
+brief_max_turns = 16
+planner_max_turns = 6
+max_tasks = 6
+max_parallel_workers = 3
+# Researcher <-> Critic loop per task.
+worker_max_rounds = 2
+researcher_max_turns = 24
+critic_max_turns = 4
+verifier_max_turns = 12
+synthesizer_max_turns = 6
+# Stop launching new research work once a case exceeds this many tokens (0 = unlimited).
+# Verification and synthesis always run so a (partial) report is still produced.
+max_case_tokens = 1_500_000
+# Per-agent-run tool budgets (web searches / page fetches).
+search_budget = { brief = 8, researcher = 10, verifier = 6, qa = 3 }
+fetch_budget = { brief = 6, researcher = 8, verifier = 5, qa = 3 }
+# Default research dimensions offered to the planner.
+dimensions = [
+  "corporate_identity",        # registration, identifiers, listings, HQ
+  "ownership_control",         # shareholders, parent/subsidiaries, UBO, key executives
+  "financial_health",          # filings, results, auditor, going-concern signals
+  "legal_litigation",          # lawsuits, enforcement, investigations
+  "regulatory_sanctions",      # sanctions, regulator actions, licences
+  "adverse_media",             # fraud, corruption, scandals, negative press
+  "esg_reputation",            # environmental, labour, governance controversies
+  "business_operations",       # products, markets, major customers/partners
+]
+
+[sandbox]
+# "none" | "unix_local" | "docker". Docker runs agent shell commands in a separate container.
+backend = "none"
+docker_image = "python:3.12-slim"
+# "none" disables network inside the sandbox container (recommended).
+docker_network = "none"
+exec_timeout_s = 60
