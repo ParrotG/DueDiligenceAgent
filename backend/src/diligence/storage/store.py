@@ -12,7 +12,10 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from ..schemas import (
+    AssetRecord,
+    DatapointRecord,
     EvidenceRecord,
+    FigureRecord,
     FinalReport,
     FindingRecord,
     ResearchBrief,
@@ -39,6 +42,8 @@ class CaseStatus:
     RESEARCHING = "researching"
     VERIFYING = "verifying"
     SYNTHESIZING = "synthesizing"
+    ILLUSTRATING = "illustrating"
+    PUBLISHING = "publishing"
     AWAIT_REVIEW = "await_report_review"
     DONE = "done"
     FAILED = "failed"
@@ -325,6 +330,83 @@ class CaseStore:
         d["risk_flag"] = bool(d["risk_flag"])
         return FindingRecord(**{k: d[k] for k in FindingRecord.model_fields})
 
+    # ------------------------------------------------------------- datapoints
+    def insert_datapoint(self, rec: DatapointRecord) -> None:
+        self.db.execute(
+            """INSERT INTO datapoints(case_id, id, metric, value, unit, period, entity, evidence_id, note,
+               task_id, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (rec.case_id, rec.id, rec.metric, rec.value, rec.unit, rec.period, rec.entity,
+             rec.evidence_id, rec.note, rec.task_id, rec.created_by, utcnow()),
+        )
+
+    def list_datapoints(self, case_id: str, ids: Iterable[str] | None = None) -> list[DatapointRecord]:
+        sql, params = "SELECT * FROM datapoints WHERE case_id=?", [case_id]
+        if ids is not None:
+            ids = list(ids)
+            if not ids:
+                return []
+            sql += f" AND id IN ({','.join('?' * len(ids))})"
+            params.extend(ids)
+        rows = self.db.query(sql + " ORDER BY CAST(SUBSTR(id,2) AS INTEGER)", tuple(params))
+        return [DatapointRecord(**{k: r[k] for k in DatapointRecord.model_fields if k in r.keys()}) for r in rows]
+
+    # ---------------------------------------------------------------- figures
+    def save_figure(self, rec: FigureRecord) -> None:
+        now = utcnow()
+        self.db.execute(
+            """INSERT INTO figures(case_id, id, data, status, report_version, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(case_id, id) DO UPDATE SET data=excluded.data, status=excluded.status,
+               report_version=excluded.report_version, updated_at=excluded.updated_at""",
+            (rec.case_id, rec.id, rec.model_dump_json(), rec.status, rec.report_version, now, now),
+        )
+
+    def get_figure(self, case_id: str, figure_id: str) -> FigureRecord | None:
+        row = self.db.query_one("SELECT data FROM figures WHERE case_id=? AND id=?", (case_id, figure_id))
+        return FigureRecord.model_validate_json(row["data"]) if row else None
+
+    def list_figures(self, case_id: str, report_version: int | None = None,
+                     statuses: Iterable[str] | None = None) -> list[FigureRecord]:
+        sql, params = "SELECT data FROM figures WHERE case_id=?", [case_id]
+        if report_version is not None:
+            sql += " AND report_version=?"
+            params.append(report_version)
+        if statuses:
+            statuses = list(statuses)
+            sql += f" AND status IN ({','.join('?' * len(statuses))})"
+            params.extend(statuses)
+        rows = self.db.query(sql + " ORDER BY CAST(SUBSTR(id,2) AS INTEGER)", tuple(params))
+        return [FigureRecord.model_validate_json(r["data"]) for r in rows]
+
+    def update_figure(self, case_id: str, figure_id: str, **fields: Any) -> FigureRecord | None:
+        rec = self.get_figure(case_id, figure_id)
+        if rec is None:
+            return None
+        rec = rec.model_copy(update=fields)
+        self.save_figure(rec)
+        return rec
+
+    def delete_figures(self, case_id: str, report_version: int) -> None:
+        self.db.execute("DELETE FROM figures WHERE case_id=? AND report_version=?", (case_id, report_version))
+
+    # ----------------------------------------------------------------- assets
+    def save_asset(self, rec: AssetRecord) -> None:
+        self.db.execute(
+            """INSERT INTO assets(case_id, id, data, status, created_at) VALUES (?,?,?,?,?)
+               ON CONFLICT(case_id, id) DO UPDATE SET data=excluded.data, status=excluded.status""",
+            (rec.case_id, rec.id, rec.model_dump_json(), rec.status, utcnow()),
+        )
+
+    def get_asset(self, case_id: str, asset_id: str) -> AssetRecord | None:
+        row = self.db.query_one("SELECT data FROM assets WHERE case_id=? AND id=?", (case_id, asset_id))
+        return AssetRecord.model_validate_json(row["data"]) if row else None
+
+    def list_assets(self, case_id: str) -> list[AssetRecord]:
+        rows = self.db.query(
+            "SELECT data FROM assets WHERE case_id=? ORDER BY CAST(SUBSTR(id,2) AS INTEGER)", (case_id,)
+        )
+        return [AssetRecord.model_validate_json(r["data"]) for r in rows]
+
     # ---------------------------------------------------------------- reports
     def save_report(self, case_id: str, report: FinalReport, markdown: str) -> int:
         row = self.db.query_one("SELECT MAX(version) v FROM reports WHERE case_id=?", (case_id,))
@@ -342,6 +424,22 @@ class CaseStore:
         if not row:
             return None
         return row["version"], FinalReport.model_validate_json(row["data"]), row["markdown"], row["status"]
+
+    def get_report(self, case_id: str, version: int) -> tuple[int, FinalReport, str, str] | None:
+        row = self.db.query_one("SELECT * FROM reports WHERE case_id=? AND version=?", (case_id, version))
+        if not row:
+            return None
+        return row["version"], FinalReport.model_validate_json(row["data"]), row["markdown"], row["status"]
+
+    def update_report_markdown(self, case_id: str, version: int, markdown: str) -> None:
+        self.db.execute("UPDATE reports SET markdown=? WHERE case_id=? AND version=?", (markdown, case_id, version))
+
+    def models_used(self, case_id: str) -> list[dict[str, Any]]:
+        rows = self.db.query(
+            """SELECT agent, model, COUNT(*) runs FROM llm_runs WHERE case_id=? AND ok=1
+               GROUP BY agent, model ORDER BY agent""", (case_id,),
+        )
+        return [dict(r) for r in rows]
 
     def accept_report(self, case_id: str, version: int) -> None:
         self.db.execute(

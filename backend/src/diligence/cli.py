@@ -102,14 +102,39 @@ def check(skip_llm: bool = typer.Option(False, help="Skip the LLM call."),
                               + (f" extra_body={s.llm.extra_body}" if s.llm.extra_body else ""))
                 agent = Agent(name="ping", instructions="Reply with exactly: OK", model=s.llm.model,
                               model_settings=model_settings(s, "intake"))
-                result = await Runner.run(agent, "ping", max_turns=1)
+                from agents import RunConfig
+
+                run_config = RunConfig(model_provider=services.model_provider) if services.model_provider else None
+                result = await Runner.run(agent, "ping", max_turns=1, run_config=run_config)
                 console.print(f"  [green]LLM reply:[/] {result.final_output!r}  "
                               f"tokens={result.context_wrapper.usage.total_tokens}")
+                v = services.vision
+                if v is None:
+                    console.print(f"Vision: [yellow]off[/] (llm.vision.mode={s.llm.vision.mode})")
+                else:
+                    try:
+                        ok, answer = await v.probe()
+                        console.print(f"Vision: mode={v.mode} transport={v.backend.transport} model={v.model} "
+                                      + ("[green]image understood[/]" if ok else "[yellow]unexpected answer[/]")
+                                      + f" {answer[:80]!r}")
+                    except Exception as exc:
+                        console.print(f"Vision: [red]failed[/] mode={v.mode} model={v.model}: {exc}")
             hits = await services.searcher.search("OpenAI company profile", max_results=3)
             console.print(f"Search: [green]{len(hits)} hits[/] " + (hits[0].url if hits else ""))
             doc = await services.fetcher.fetch("https://example.com", use_cache=False)
             console.print(f"Fetch: [green]{doc.method} HTTP {doc.status}[/] '{doc.title}' {len(doc.text)} chars")
             console.print(f"Sandbox backend: {s.sandbox.backend}")
+            from .report import charts, icons
+            from .report.pdf import find_soffice, find_uno_python
+
+            soffice = find_soffice(s.report)
+            uno = find_uno_python(s.report) if soffice else None
+            console.print(
+                "Report tools: "
+                + f"graphviz={'[green]yes[/]' if charts.graphviz_available() else '[yellow]no (structure charts skipped)[/]'} "
+                + f"libreoffice={'[green]' + soffice + '[/]' if soffice else '[yellow]no (PDF skipped)[/]'} "
+                + f"uno={'[green]yes[/]' if uno else 'no (contents without page numbers)'} "
+                + f"icons={'[green]yes[/]' if icons.png('scale') else '[yellow]no[/]'}")
         finally:
             await services.aclose()
 
@@ -202,9 +227,18 @@ def _handle_interrupt(interrupt) -> dict:
             return {"action": "approve", "drop_tasks": [x.strip().upper() for x in ids.split(",") if x.strip()]}
         return {"action": "revise", "feedback": _ask_text("How should the plan change?")}
     if interrupt.kind == "review_report":
-        action = Prompt.ask("Action", choices=["accept", "revise", "research", "rebrief"], default="accept")
+        for kind, path in (p.get("files") or {}).items():
+            console.print(f"{kind.upper():<5} [link=file://{path}]{path}[/link]")
+        for f in p.get("figures") or []:
+            console.print(f"  {f['id']} [{f['kind']}] {f['title']} → {f['section']}", highlight=False)
+        for note in p.get("layout_review") or []:
+            colour = "green" if note["verdict"] == "pass" else "yellow"
+            console.print(f"  layout p{note['page']}: [{colour}]{note['verdict']}[/]", highlight=False)
+        action = Prompt.ask("Action", choices=["accept", "revise", "figures", "research", "rebrief"], default="accept")
         if action == "accept":
             return {"action": "accept"}
+        if action == "figures":
+            return {"action": "figures", "feedback": _ask_text("What should change in the figures?")}
         if action == "revise":
             return {"action": "revise", "instructions": _ask_text("Revision instructions")}
         if action == "research":
@@ -232,8 +266,9 @@ async def _drive(services, orchestrator, case_id: str) -> None:
         if outcome.status == "done":
             latest = services.store.latest_report(case_id)
             if latest:
-                path = services.settings.case_dir(case_id) / "reports" / f"report_v{latest[0]}.md"
-                console.print(f"Report: [link=file://{path}]{path}[/link]")
+                files = (services.store.get_meta(case_id).get("report_files") or {}).get(str(latest[0]), {})
+                for kind, path in files.items():
+                    console.print(f"Report ({kind}): [link=file://{path}]{path}[/link]")
         _print_usage(services, case_id)
         return
 
@@ -319,7 +354,8 @@ def cases(limit: int = typer.Option(20, "-n")) -> None:
 @app.command()
 def show(
     case_id: str,
-    what: str = typer.Argument("summary", help="summary|brief|plan|tasks|findings|sources|evidence|report|usage|events"),
+    what: str = typer.Argument(
+        "summary", help="summary|brief|plan|tasks|findings|sources|evidence|datapoints|figures|assets|report|usage|events"),
 ) -> None:
     """Inspect a case."""
     from .render import render_brief, render_plan
@@ -363,6 +399,22 @@ def show(
     elif what == "evidence":
         for e in store.list_evidence(case_id):
             console.print(f"[bold]{e.id}[/] ({e.source_id}, {e.created_by}) {e.note}\n   “{e.quote[:300]}”", highlight=False)
+    elif what == "datapoints":
+        table = Table("id", "metric", "entity", "period", "value", "unit", "evidence")
+        for d in store.list_datapoints(case_id):
+            table.add_row(d.id, d.metric, d.entity, d.period, f"{d.value:,.6g}", d.unit, d.evidence_id)
+        console.print(table)
+    elif what == "figures":
+        table = Table("id", "v", "status", "kind", "title", "section", "origin", "review")
+        for f in store.list_figures(case_id):
+            table.add_row(f.id, str(f.report_version), f.status, f.kind, f.title[:40], f.section[:24], f.origin,
+                          f.review[:60])
+        console.print(table)
+    elif what == "assets":
+        table = Table("id", "status", "kind", "licence", "title", "url")
+        for a in store.list_assets(case_id):
+            table.add_row(a.id, a.status, a.kind, a.license[:30], a.title[:40], a.url[:60])
+        console.print(table)
     elif what == "report":
         r = store.latest_report(case_id)
         console.print(Markdown(r[2]) if r else "no report")
@@ -376,16 +428,77 @@ def show(
 
 
 @app.command()
-def export(case_id: str, out: Path = typer.Option(None, "-o", help="Output .md path")) -> None:
-    """Export the latest report as Markdown."""
+def export(
+    case_id: str,
+    fmt: str = typer.Option("md", "--format", "-f", help="md | docx | pdf"),
+    out: Path = typer.Option(None, "-o", help="Output path"),
+    rebuild: bool = typer.Option(False, "--rebuild", help="Re-render the documents from stored data first."),
+) -> None:
+    """Export the latest report (Markdown, Word or PDF)."""
+    import shutil
+
+    from .report.publisher import publish
+
     services = _services(with_llm=False)
     r = services.store.latest_report(case_id)
     if not r:
         console.print("[red]no report yet[/]")
         raise typer.Exit(1)
-    out = out or Path(f"{case_id}_report_v{r[0]}.md")
-    out.write_text(r[2], "utf-8")
+    version = r[0]
+    files = (services.store.get_meta(case_id).get("report_files") or {}).get(str(version), {})
+    if rebuild or fmt not in files or not Path(files[fmt]).exists():
+        if fmt not in services.settings.report.formats:
+            services.settings.report.formats = [*services.settings.report.formats, fmt]
+
+        async def main() -> dict:
+            try:
+                return await publish(services, case_id, version, layout_review=False)
+            finally:
+                await services.aclose()
+
+        files = asyncio.run(main())["files"]
+    if fmt not in files:
+        console.print(f"[red]{fmt} could not be produced[/] (see `diligence check` for missing tools)")
+        raise typer.Exit(1)
+    out = out or Path(f"{case_id}_report_v{version}.{fmt}")
+    shutil.copyfile(files[fmt], out)
     console.print(f"written {out}")
+
+
+@app.command()
+def illustrate(
+    case_id: str,
+    feedback: str = typer.Option("", "--feedback", help="Instructions for the illustrator."),
+    quiet: bool = typer.Option(False, "-q"),
+    verbose: bool = typer.Option(False, "-v"),
+) -> None:
+    """Redo the figures of the latest report version and re-publish its documents."""
+    _setup_logging(verbose)
+    from .report.publisher import publish
+    from .roles.illustrator import run_illustration
+
+    async def main() -> None:
+        services = _services()
+        if not quiet:
+            services.events.subscribe(_print_event)
+        try:
+            latest = services.store.latest_report(case_id)
+            if latest is None:
+                console.print("[red]no report yet[/]")
+                raise typer.Exit(1)
+            version, report = latest[0], latest[1]
+            brief = services.store.latest_brief(case_id)
+            stats = await run_illustration(services, case_id, version, report, brief[1] if brief else None,
+                                           feedback=feedback)
+            result = await publish(services, case_id, version)
+            console.print(f"figures: {stats}")
+            for kind, path in result["files"].items():
+                console.print(f"{kind.upper():<5} [link=file://{path}]{path}[/link]")
+            _print_usage(services, case_id)
+        finally:
+            await services.aclose()
+
+    asyncio.run(main())
 
 
 @app.command()

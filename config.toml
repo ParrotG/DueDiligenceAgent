@@ -10,7 +10,9 @@
 # OpenAI-compatible endpoint. Leave empty to use the official OpenAI endpoint.
 base_url = "https://api.deepseek.com"
 # "chat_completions" works with any OpenAI-compatible provider;
-# "responses" only works with the official OpenAI Responses API.
+# "responses" only works with the official OpenAI Responses API;
+# "litellm" uses provider-native APIs through LiteLLM; the model name carries the provider
+#   prefix, e.g. model = "gemini/gemini-2.5-flash" (Gemini API; leave base_url empty).
 api = "chat_completions"
 # Default model for every agent role (override per role below).
 model = "deepseek-flash"
@@ -38,6 +40,7 @@ researcher = ""
 critic = ""
 verifier = ""
 synthesizer = ""
+illustrator = ""
 
 [llm.role_reasoning_effort]
 # Per-role reasoning effort; "" = use llm.reasoning_effort. Typical trade-off: cheap/fast for
@@ -49,11 +52,29 @@ researcher = ""
 critic = ""
 verifier = ""
 synthesizer = ""
+illustrator = ""
 
 [llm.extra_body]
 # Provider-specific fields merged into every request body (empty = none). Use this for
 # vendor switches that are not part of the OpenAI API, for example a thinking on/off toggle:
 # thinking = { type = "enabled" }
+
+[llm.vision]
+# Image understanding (figure self-review, reference-image vetting, PDF layout check).
+#   "tool"    generic: images go to the vision model in a separate request and the agent gets a
+#             textual review back (works with every llm.api)
+#   "native"  the image is handed to the calling agent's own model as a tool-output image
+#             (needs llm.api = "responses" or "litellm"; falls back to "tool" otherwise)
+#   "off"     no image understanding (deterministic chart checks only)
+mode = "tool"
+# Empty values inherit [llm]: same endpoint, key and model. Set them to use a separate
+# multimodal model; its key goes in .env.local as DILIGENCE_LLM__VISION__API_KEY.
+model = ""
+api = ""            # "" | "chat_completions" | "litellm"
+base_url = ""
+max_image_px = 1280 # images are downscaled before upload
+detail = "auto"     # "auto" | "low" | "high" (OpenAI-style hint; ignored by some providers)
+timeout_s = 90
 
 [search]
 # DDGS backend: "auto" lets ddgs rotate between engines.
@@ -81,6 +102,8 @@ blocked_domains = ["facebook.com", "instagram.com", "tiktok.com", "pinterest.com
 # (https://www.sec.gov/os/accessing-edgar-data); put your own contact e-mail here.
 [fetch.domain_user_agents]
 "sec.gov" = "DiligenceBrief research prototype contact@example.com"
+# Wikimedia asks API clients for a descriptive User-Agent.
+"wikimedia.org" = "DiligenceBrief/0.1 (academic due-diligence research prototype; python-httpx)"
 
 [storage]
 # Relative paths are resolved against the project root.
@@ -108,6 +131,7 @@ critic_max_turns = 4
 salvage_turns = 8
 verifier_max_turns = 12
 synthesizer_max_turns = 6
+illustrator_max_turns = 24
 # Stop launching new research work once a case exceeds this many tokens (0 = unlimited).
 # Verification and synthesis always run so a (partial) report is still produced.
 max_case_tokens = 1_500_000
@@ -137,8 +161,34 @@ backend = "docker"
 docker_image = "diligencebrief-sandbox:latest"
 # "none" disables network inside the sandbox container (recommended).
 docker_network = "none"
-docker_memory = "1g"
-docker_cpus = 1.0
-docker_pids_limit = 256
+docker_memory = "2g"
+docker_cpus = 2.0
+docker_pids_limit = 512
 # Default timeout for one command / python run inside the sandbox.
-exec_timeout_s = 60
+exec_timeout_s = 120
+
+[report]
+# Output documents for every report version (data/cases/<id>/reports/report_v<N>.*).
+formats = ["md", "docx", "pdf"]
+# Run the illustrator agent (visual review, extra charts, screenshots, reference images).
+# false = standard figures rendered from verified data only.
+illustrate = true
+max_figures = 8
+max_metric_charts = 3
+max_custom_charts = 3     # charts the illustrator draws itself in the sandbox (matplotlib)
+# Evidence figures (live-page screenshot with the quote highlighted, or an excerpt card from the
+# archived text) and Wikimedia Commons reference images.
+evidence_screenshots = 2
+reference_images = 1
+# Only these licences are accepted for external images (versions ignored, e.g. "CC BY-SA 4.0").
+allowed_image_licenses = ["cc0", "public domain", "pd", "cc by", "cc by-sa"]
+allow_people_images = false
+figure_dpi = 200
+# PDF export via LibreOffice: "auto" uses it when installed, "none" disables PDF.
+pdf_engine = "auto"
+soffice_path = ""     # "" = search PATH
+uno_python = ""       # python with the `uno` module for updating the contents page ("" = auto)
+convert_timeout_s = 180
+# PDF pages checked by the vision model after publishing (0 = off).
+layout_review_pages = 2
+organisation = "DiligenceBrief"

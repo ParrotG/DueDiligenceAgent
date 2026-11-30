@@ -10,10 +10,10 @@ than letting an LLM route); each stage *inside* is an LLM agent.
              └────────────┘                        └───────────┘                       ▼
              ▲                                                                     VERIFYING
              │ rebrief                                                                 │
-           AWAIT_REVIEW ◄──────────────── SYNTHESIZING ◄───────────────────────────────┘
+           AWAIT_REVIEW ◄── PUBLISHING ◄── ILLUSTRATING ◄── SYNTHESIZING ◄──────────────┘
              │accept   │revise ─► SYNTHESIZING     │research(questions) ─► planner(extend) ─► RESEARCHING
-             ▼
-            DONE
+             ▼         │figures(feedback) ─► ILLUSTRATING
+            DONE (final documents re-published)
 
 Human-in-the-loop checkpoints are *interrupts*: ``advance()`` persists an open
 interrupt and returns; the caller (CLI now, web API later) shows it to the
@@ -28,7 +28,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..render import render_brief, render_plan, render_report
+from ..report.publisher import publish
 from ..roles.brief import run_brief
+from ..roles.illustrator import run_illustration
 from ..roles.intake import classify_request
 from ..roles.planner import run_planner
 from ..roles.runner import BudgetExceeded
@@ -68,7 +70,7 @@ class OutOfScope(Exception):
 ACTIONS = {
     "confirm_brief": ["confirm", "revise"],
     "approve_plan": ["approve", "revise"],
-    "review_report": ["accept", "revise", "research", "rebrief"],
+    "review_report": ["accept", "revise", "figures", "research", "rebrief"],
 }
 
 
@@ -126,7 +128,11 @@ class Orchestrator:
             elif status == S.VERIFYING:
                 await self._verify(case_id)
             elif status == S.SYNTHESIZING:
-                if (out := await self._synthesize(case_id)) is not None:
+                await self._synthesize(case_id)
+            elif status == S.ILLUSTRATING:
+                await self._illustrate(case_id)
+            elif status == S.PUBLISHING:
+                if (out := await self._publish(case_id)) is not None:
                     return out
                 if self.stop_after == "report":
                     return Outcome(case_id, self.store.get_case(case_id)["status"], paused=True,
@@ -271,23 +277,56 @@ class Orchestrator:
         version = self.store.save_report(case_id, report, markdown)
         self.store.update_meta(case_id, revision_instructions=None)
         self._write_report_file(case_id, version, markdown)
+        self.store.set_status(case_id, S.ILLUSTRATING)
+        self._emit(case_id, "report_drafted", f"report v{version} drafted (overall risk: {report.overall_risk})",
+                   stage="synthesizing")
+
+    async def _illustrate(self, case_id: str) -> None:
+        version, report, _, _ = self.store.latest_report(case_id)
+        brief_row = self.store.latest_brief(case_id)
+        feedback = self.store.get_meta(case_id).get("figure_feedback", "")
+        self._emit(case_id, "stage", f"illustrating report v{version}" + (" (figure revision)" if feedback else ""),
+                   stage="illustrating")
+        await run_illustration(self.services, case_id, version, report, brief_row[1] if brief_row else None,
+                               feedback=feedback)
+        self.store.update_meta(case_id, figure_feedback=None)
+        self.store.set_status(case_id, S.PUBLISHING)
+
+    async def _publish(self, case_id: str) -> Outcome | None:
+        version, report, _, _ = self.store.latest_report(case_id)
+        needs_review = self.wf.review_report and not self.auto
+        if not needs_review:  # accept first so the documents are published once, as final
+            self.store.accept_report(case_id, version)
+        self._emit(case_id, "stage", f"publishing report v{version}", stage="publishing")
+        result = await publish(self.services, case_id, version,
+                               emit=lambda k, m: self._emit(case_id, k, m, stage="publishing"))
         self.store.set_status(case_id, S.AWAIT_REVIEW)
         self._emit(case_id, "report_ready", f"report v{version} ready (overall risk: {report.overall_risk})",
-                   stage="synthesizing")
-        if self.wf.review_report and not self.auto:
-            return self._interrupt(case_id, "review_report", {
-                "version": version, "markdown": markdown, "overall_risk": report.overall_risk,
-            })
+                   stage="publishing", data={"files": result["files"]})
+        if needs_review:
+            return self._interrupt(case_id, "review_report", self._review_payload(case_id, version, result))
         await self._on_review_response(case_id, {"action": "accept"}, auto=True)
         return None
+
+    def _review_payload(self, case_id: str, version: int, result: dict | None = None) -> dict[str, Any]:
+        _, report, markdown, _ = self.store.get_report(case_id, version)
+        files = (result or {}).get("files") or (self.store.get_meta(case_id).get("report_files") or {}).get(str(version), {})
+        layout = (result or {}).get("layout") or (self.store.get_meta(case_id).get("layout_review") or {}).get(str(version), [])
+        figures = [{"id": f.id, "kind": f.kind, "title": f.title, "section": f.section, "caption": f.caption}
+                   for f in self.store.list_figures(case_id, report_version=version, statuses=["selected"])]
+        return {"version": version, "markdown": markdown, "overall_risk": report.overall_risk,
+                "files": files, "figures": figures, "layout_review": layout}
 
     async def _on_review_response(self, case_id: str, response: dict[str, Any], auto: bool = False) -> None:
         action = response.get("action")
         text = (response.get("feedback") or response.get("instructions") or "").strip()
         version = self.store.latest_report(case_id)[0]
         if action == "accept":
+            already_final = self.store.latest_report(case_id)[3] == "accepted"
             self.store.accept_report(case_id, version)
             self._resolve(case_id, response)
+            if not already_final:  # re-publish so the documents carry the "reviewed" status
+                await publish(self.services, case_id, version, layout_review=False)
             self.store.set_status(case_id, S.DONE)
             self._emit(case_id, "human", f"report v{version} accepted" + (" (auto)" if auto else ""), stage="review")
         elif action == "revise":
@@ -297,6 +336,13 @@ class Orchestrator:
             self._resolve(case_id, response)
             self.store.set_status(case_id, S.SYNTHESIZING)
             self._emit(case_id, "human", "report revision requested", stage="review", data={"instructions": text})
+        elif action == "figures":
+            if not text:
+                raise ValueError("figures requires feedback")
+            self.store.update_meta(case_id, figure_feedback=text)
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, S.ILLUSTRATING)
+            self._emit(case_id, "human", "figure revision requested", stage="review", data={"feedback": text})
         elif action == "research":
             questions = response.get("questions") or ([text] if text else [])
             if not questions:
@@ -346,8 +392,8 @@ class Orchestrator:
         if kind == "approve_plan":
             v, plan, _ = self.store.latest_plan(case_id)
             return {"version": v, "plan": plan.model_dump(), "markdown": render_plan(plan)}
-        v, report, md, _ = self.store.latest_report(case_id)
-        return {"version": v, "markdown": md, "overall_risk": report.overall_risk}
+        v = self.store.latest_report(case_id)[0]
+        return self._review_payload(case_id, v)
 
     def _resolve(self, case_id: str, response: dict[str, Any]) -> None:
         pending = self.store.pending_interrupt(case_id)

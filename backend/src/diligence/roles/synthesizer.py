@@ -18,9 +18,11 @@ _CITE = re.compile(r"\[(F\d+)\]")
 
 
 def build_synthesizer_agent(settings, language: str = "English") -> Agent[AgentContext]:
+    from ..report.icons import SUGGESTED
+
     return Agent[AgentContext](
         name="report_editor",
-        instructions=build_instructions(SYNTHESIZER, language=language),
+        instructions=build_instructions(SYNTHESIZER, language=language, icons=", ".join(SUGGESTED)),
         model=settings.llm.model_for("synthesizer"),
         model_settings=model_settings(settings, "synthesizer"),
         output_type=FinalReport,
@@ -59,6 +61,11 @@ def _synth_input(services, case_id: str, brief: ResearchBrief, findings: list[Fi
         f_lines.append(f"{f.id} ({', '.join(flags)}; task {f.task_id}): {f.statement}\n    sources: {'; '.join(dict.fromkeys(srcs))}"
                        + (f"\n    verifier: {f.verifier_note}" if f.verifier_note else ""))
     parts.append("## Verified findings (cite these ids only)\n" + ("\n".join(f_lines) or "(none)"))
+    dps = store.list_datapoints(case_id)
+    if dps:
+        parts.append("## Quantitative datapoints (verified; for figure_plan data_refs)\n" + "\n".join(
+            f"{d.id}: {d.metric}{' (' + d.entity + ')' if d.entity else ''} {d.period} = {d.value:g} {d.unit} "
+            f"[evidence {d.evidence_id}]" for d in dps[:80]))
     if previous is not None:
         parts.append("## Previous report version\n" + previous.model_dump_json(indent=1))
     if instructions:
@@ -111,6 +118,10 @@ async def run_synthesis(
         max_turns=services.settings.workflow.synthesizer_max_turns, enforce_budget=False,
     )
     removed = _clean_citations(report, {f.id for f in findings})
+    from ..report.icons import resolve
+
+    for s in report.sections:
+        s.icon = resolve(s.icon, s.heading)
     if removed:
         ctx.emit("warning", f"removed {removed} citation(s) to unknown or unverified findings")
     return report

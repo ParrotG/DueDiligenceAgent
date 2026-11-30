@@ -123,13 +123,19 @@ class DocumentLibrary:
         rec = self.store.get_source(case_id, source_id)
         if rec is None:
             raise KeyError(f"unknown source {source_id}")
-        return Path(rec.path).read_text("utf-8")
+        return self._path(case_id, rec).read_text("utf-8")
+
+    def _path(self, case_id: str, rec) -> Path:
+        """Archived text path; resolved inside the case directory so that data created in the
+        container (/app/data) and on the host (./data) stay interchangeable."""
+        local = self.settings.case_dir(case_id) / "library" / f"{rec.id}.txt"
+        return local if local.exists() else Path(rec.path)
 
     def read(self, case_id: str, source_id: str, offset: int = 0, length: int = 6000) -> dict:
         rec = self.store.get_source(case_id, source_id)
         if rec is None:
             raise KeyError(f"unknown source {source_id}")
-        text = Path(rec.path).read_text("utf-8")
+        text = self._path(case_id, rec).read_text("utf-8")
         offset = max(0, min(offset, len(text)))
         chunk = text[offset : offset + length]
         return {

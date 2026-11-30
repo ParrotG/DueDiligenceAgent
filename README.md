@@ -29,10 +29,16 @@ Research Workers (parallel), each a Researcher ⇄ Critic loop
 Fact-Checker ── deterministic quote re-check + LLM support judgement + corroboration
    │
    ▼
-Synthesizer ── story-line report citing findings [F#] → evidence → sources
+Synthesizer ── story-line report citing findings [F#] → evidence → sources, plus a figure plan
    │
    ▼
-[HUMAN] accept / revise / research more / go back to the brief
+Illustrator ── charts from verified data, visual self-review, evidence screenshots, licensed images
+   │
+   ▼
+Publisher ── Markdown + Word (.docx) + PDF, optional visual layout check
+   │
+   ▼
+[HUMAN] accept / revise / redo figures / research more / go back to the brief
 ```
 
 Key design points:
@@ -53,6 +59,23 @@ Key design points:
   the agents continue without the sandbox.
 * **Evidence salvage**: when a researcher runs out of turns, it gets a short phase in which it can
   only record evidence from pages it already read (no further searching) before answering.
+* **Traceable figures**: researchers record quantitative datapoints (`record_datapoint`) that are
+  accepted only if the number appears in a verified quote. Charts (Matplotlib timeline, risk
+  heatmap and metric charts; Graphviz ownership diagrams) are rendered by deterministic code from
+  datapoints and findings only, so each figure traces back as G# → D#/F# → E# → S#. Chart rules
+  are enforced in code: bars start at zero, one y-axis, consistent units, print textures.
+* **Multimodal review through a generic interface**: an illustrator agent inspects its own charts,
+  candidate images and the rendered PDF pages with a vision model. Images are sent as standard
+  `image_url` parts (any OpenAI-compatible multimodal endpoint, e.g. DeepSeek) or through LiteLLM's
+  provider-native APIs (e.g. Gemini), either as a separate review call (`tool` mode) or directly
+  to the agent's own model (`native` mode).
+* **Conservative image policy**: external images only from Wikimedia Commons under an allow-list of
+  open licences, with attribution; no images of identifiable people by default. Key quotes are
+  shown as live-page screenshots with the passage highlighted, or as evidence cards rendered from
+  the archived text when the live page has changed.
+* **Word / PDF reports**: python-docx house template (cover with risk badge, contents, key-risk
+  table, figures with captions and alt text, linked citations, evidence and source appendices,
+  responsible-AI statement), Lucide icons, PDF via LibreOffice.
 
 ## Tech stack
 
@@ -62,6 +85,8 @@ Key design points:
 | Web | DDGS metasearch, HTTPX + Trafilatura extraction, pypdf, Playwright fallback for JS pages |
 | Storage | SQLite: `cases.db` (investigations) and `sessions.db` (conversation memory), decoupled |
 | Sandbox | Agents SDK sandbox: hardened `DockerSandboxClient` (default) or `unix_local` |
+| Reports | Matplotlib, Graphviz, python-docx, LibreOffice (PDF), pypdfium2 (page previews), Lucide icons |
+| Vision | OpenAI-compatible `image_url` requests or LiteLLM (provider-native, e.g. Gemini) |
 | Packaging | Docker Compose (backend image with Playwright Chromium + sandbox image) |
 | Tooling | `uv` (Python 3.12), `pytest` |
 
@@ -76,8 +101,12 @@ Requirements: [uv](https://docs.astral.sh/uv/), internet access.
 ```bash
 cd backend
 uv sync                                   # creates .venv with Python 3.12 and all dependencies
-uv run playwright install chromium        # optional: JS-rendering fallback for fetches
+uv run playwright install chromium        # JS-rendering fallback and evidence screenshots
 ```
+
+Optional system packages for full report output on the host (all included in the Docker image):
+Graphviz (`dot`, ownership diagrams), LibreOffice Writer with `python3-uno` (PDF with page-numbered
+contents), libcairo (icons). `uv run diligence check` reports what is available.
 
 Configuration:
 
@@ -96,11 +125,17 @@ LLM endpoint settings (`config.toml`, section `[llm]`, or environment variables)
 | API key | `.env.local`: `DILIGENCE_LLM__API_KEY` | `sk-...` |
 | Endpoint | `config.toml` `llm.base_url` or `DILIGENCE_LLM__BASE_URL` | empty = official OpenAI |
 | Model | `config.toml` `llm.model` or `DILIGENCE_LLM__MODEL` | `gpt-5-mini` |
-| API flavour | `config.toml` `llm.api` | `chat_completions` (any compatible provider) or `responses` |
+| API flavour | `config.toml` `llm.api` | `chat_completions` (any compatible provider), `responses`, or `litellm` (provider-native, e.g. model `gemini/gemini-2.5-flash`) |
 | Per-role models | `config.toml` `[llm.role_models]` | e.g. a stronger model for `synthesizer` |
 | Structured output | `config.toml` `llm.structured_output` | `json_schema` (OpenAI), `json_object` (e.g. DeepSeek), `prompt` |
 | Reasoning effort | `config.toml` `llm.reasoning_effort`, per role in `[llm.role_reasoning_effort]` | `""` (provider default), `low`, `medium`, `high`, … |
 | Provider extras | `config.toml` `[llm.extra_body]` | vendor-specific request fields, e.g. a thinking toggle |
+| Vision | `config.toml` `[llm.vision]` | `mode` = `tool` / `native` / `off`; empty `model`/`base_url` inherit `[llm]` |
+| Vision key (if separate) | `.env.local`: `DILIGENCE_LLM__VISION__API_KEY` | defaults to the main key |
+| Report output | `config.toml` `[report]` | formats, figure limits, licence allow-list, PDF engine |
+
+To use Gemini natively: `llm.api = "litellm"`, `llm.model = "gemini/<model>"`, empty `base_url`,
+`llm.vision.mode = "native"`, and the Gemini API key as `DILIGENCE_LLM__API_KEY`.
 
 Any setting can be overridden with `DILIGENCE_<SECTION>__<KEY>` environment variables.
 
@@ -132,7 +167,7 @@ Run from `backend/`:
 
 ```bash
 uv run diligence config                    # effective configuration (key masked)
-uv run diligence check                     # smoke test: LLM, search, fetch
+uv run diligence check                     # smoke test: LLM, vision, search, fetch, report tools
 uv run diligence search "Hyflux restructuring" --news
 uv run diligence fetch https://en.wikipedia.org/wiki/Hyflux
 
@@ -145,13 +180,16 @@ uv run diligence run "Due diligence on Wirecard AG" --auto --stop-after brief
 uv run diligence resume <case_id>          # continue a paused / interrupted case
 
 uv run diligence cases                     # list cases
-uv run diligence show <case_id> summary    # also: brief plan tasks findings sources evidence report usage events
-uv run diligence export <case_id> -o report.md
+uv run diligence show <case_id> summary    # also: brief plan tasks findings sources evidence
+                                           #       datapoints figures assets report usage events
+uv run diligence export <case_id> -f docx  # md | docx | pdf (add --rebuild to re-render)
 uv run diligence ask <case_id> "Who audited the company?"   # follow-up Q&A with memory
 uv run diligence sandbox-test [--llm]      # check sandbox isolation and tools
+uv run diligence illustrate <case_id>      # redo figures of the latest report version and re-publish
 ```
 
-Reports are also written to `data/cases/<case_id>/reports/report_v<N>.md`.
+Reports are written to `data/cases/<case_id>/reports/report_v<N>.{md,docx,pdf}`; figures to
+`data/cases/<case_id>/figures/v<N>/`.
 
 ## Tests
 
@@ -175,17 +213,25 @@ backend/
     schemas.py           pydantic models          render.py    Markdown rendering
     observability.py     event bus + trace store  cli.py       Typer CLI
     storage/             SQLite schema, repository, document library (FTS5, quote check)
+    vision.py            multimodal interface (OpenAI-compatible / LiteLLM)
     sandbox/             sandbox provider, hardened Docker client, workspace tools
+    report/              house style, Lucide icons, charts, images, Word builder, PDF, publisher
     web/                 search (DDGS), fetch (HTTPX/Trafilatura/pypdf/Playwright), source tiers
     roles/               agents: intake, brief, planner, worker (researcher+critic),
-                         verifier, synthesizer, qa; tools, prompts, runner
+                         verifier, synthesizer, illustrator, qa; tools, prompts, runner
     workflow/            orchestrator state machine (HITL interrupts)
   tests/                 offline tests (fake LLM + fake web)
-sandbox/Dockerfile       agent sandbox image (python + data tools, non-root)
+sandbox/Dockerfile       agent sandbox image (python, data tools, matplotlib, graphviz; non-root)
 docker-compose.yml       backend + sandbox images      scripts/compose-env.sh  compose .env helper
 docs/                    assignment brief, developer guide (Chinese)
 data/                    runtime data (git-ignored)
 ```
+
+## Third-party assets
+
+Icons: [Lucide](https://lucide.dev) (ISC License), vendored in
+`backend/src/diligence/report/assets/`. External images are downloaded per case from Wikimedia
+Commons with their licence and attribution recorded.
 
 ## Disclaimer
 

@@ -25,6 +25,11 @@ class AgentContext:
     evidence_ids: list[str] = field(default_factory=list)
     # True during the post-max_turns salvage phase: web search/fetch are disabled.
     finalizing: bool = False
+    # Live AgentSandbox for this run (illustrator custom charts), if any.
+    sandbox: Any = None
+    # Report version being illustrated / per-run scratch state for report tools.
+    report_version: int = 0
+    scratch: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def for_role(

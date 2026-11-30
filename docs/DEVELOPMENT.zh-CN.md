@@ -12,11 +12,11 @@
 |---|---|
 | Perceive（提示/上下文工程、降幻觉） | 共享原则提示词 `roles/prompts.py`；Brief 阶段扩展别名/控制结构作为后续上下文；按角色裁剪上下文（`brief_digest`）；证据必须为原文引文并机器校验 |
 | Reason（意图分类/路由、任务分解） | Intake 路由（`roles/intake.py`）；Planner 分解子问题（`roles/planner.py`）；Researcher⇄Critic 反思循环 |
-| Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura/pypdf/Playwright 抓取、FTS5 文档库检索、证据记录、独立 Docker 沙箱中的 shell/python/文件读写 |
+| Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura/pypdf/Playwright 抓取、FTS5 文档库检索、证据/数据点记录、独立 Docker 沙箱中的 shell/python/文件读写、Matplotlib/Graphviz 制图、证据截图、Wikimedia 图片、python-docx/LibreOffice 出版 |
 | Learn | （待开发）学习门控代理：从用户反馈/工作过程提炼 skill/preference，经人工审核后注入提示词 |
 | 人机协作 | 状态机中的 interrupt 检查点：确认 Brief、审批计划、审阅报告（可修订/补充研究/退回 Brief） |
-| 负责任 AI | 证据链与引文校验、事实/指控区分、来源分级、免责声明、网页内容视为不可信数据、沙箱隔离与环境变量清理、预算上限、完整日志 |
-| Bonus | Agentic RAG（案件文档库）、可观测性（events/llm_runs/spans）、离线可复现测试；后续：评测集、MCP、高级护栏 |
+| 负责任 AI | 证据链与引文校验、事实/指控区分、来源分级、免责声明、网页内容视为不可信数据、沙箱隔离与环境变量清理、预算上限、完整日志；图表只用已核验数据并可追溯（G#→D#→E#→S#）、防误导制图规则、图片许可证白名单与署名、默认排除人物图像、替代文本、AI 生成声明 |
+| Bonus | Agentic RAG（案件文档库）、可观测性（events/llm_runs/spans）、离线可复现测试、多模态视觉审阅（通用接口）、Word/PDF 报告；后续：评测集、MCP、高级护栏 |
 
 ## 2. 总体架构
 
@@ -31,6 +31,7 @@ CLI (Typer) ──► Orchestrator (workflow/orchestrator.py, 持久化状态机
                    │ function tools (roles/tools.py)
                    ▼
   web/ (search, fetch)   storage/ (CaseStore, DocumentLibrary)   sandbox/ (Docker 容器)
+  report/ (图表、图标、图片、Word/PDF)   vision.py (多模态通用接口)
                    ▼
   SQLite: data/cases.db (业务)   data/sessions.db (对话记忆)   data/cases/<id>/ (文档库、报告、工作区)
 ```
@@ -45,9 +46,10 @@ CLI (Typer) ──► Orchestrator (workflow/orchestrator.py, 持久化状态机
 ```
 new → briefing → await_brief_confirmation ─confirm→ planning → await_plan_approval ─approve→ researching
                     └─revise→ briefing            └─revise→ planning
-researching → verifying → synthesizing → await_report_review
-await_report_review ─accept→ done
+researching → verifying → synthesizing → illustrating → publishing → await_report_review
+await_report_review ─accept→ done（重新发布一次，文档状态改为 Reviewed）
                     ─revise→ synthesizing（带修订指令和上一版报告）
+                    ─figures→ illustrating（只重做图表，带审阅意见）
                     ─research→ planner 扩展新任务 → researching（只核查新增 draft findings）
                     ─rebrief→ 清空 tasks/findings（保留文档库和证据）→ briefing
 ```
@@ -66,7 +68,7 @@ await_report_review ─accept→ done
 |---|---|---|
 | `confirm_brief` | `version`, `brief`(ResearchBrief JSON), `markdown` | `{"action":"confirm","notes":"…"}` 或 `{"action":"revise","feedback":"…"}`（选择歧义候选实体即为带说明的 revise） |
 | `approve_plan` | `version`, `plan`(ResearchPlan JSON), `markdown` | `{"action":"approve","drop_tasks":["T3"]}` 或 `{"action":"revise","feedback":"…"}` |
-| `review_report` | `version`, `markdown`, `overall_risk` | `{"action":"accept"}` / `{"action":"revise","instructions":"…"}` / `{"action":"research","questions":["…"]}` / `{"action":"rebrief","feedback":"…"}` |
+| `review_report` | `version`, `markdown`, `overall_risk`, `files`（md/docx/pdf 路径）, `figures`（已选图表）, `layout_review`（版面检查结果） | `{"action":"accept"}` / `{"action":"revise","instructions":"…"}` / `{"action":"figures","feedback":"…"}` / `{"action":"research","questions":["…"]}` / `{"action":"rebrief","feedback":"…"}` |
 
 interrupt 存于 `interrupts` 表（open/resolved，含 response），可审计。
 
@@ -79,7 +81,8 @@ interrupt 存于 `interrupts` 表（open/resolved，含 response），可审计�
 | `planner.py` | research_planner | Brief(+备注/追加问题/已有任务) → `ResearchPlan` | 无；`_normalise_plan` 统一编号、去重、按优先级截断 |
 | `worker.py` | researcher + critic | Brief 摘要 + 任务 → `SubReportDraft` → `CriticReview`，最多 `worker_max_rounds` 轮 | researcher：全部研究工具（启用沙箱时为 `SandboxAgent`，另有 exec_command/run_python/文件读写工具） |
 | `verifier.py` | fact_checker | 关键 findings + 证据引文 → `VerificationBatch` | 研究工具（用于补充佐证） |
-| `synthesizer.py` | report_editor | 已核查 findings + 任务摘要(+修订指令) → `FinalReport` | 无 |
+| `synthesizer.py` | report_editor | 已核查 findings + 数据点 + 任务摘要(+修订指令) → `FinalReport`（含各节 Lucide 图标与 `figure_plan`） | 无 |
+| `illustrator.py` | illustrator | 报告提纲 + figure_plan + 标准图表 + 数据点 + 关键证据 → `FigureSelection` | `roles/report_tools.py`：make_chart、inspect_figure、capture_screenshot、find/add_reference_image（启用沙箱时另有 matplotlib 自由制图 + register_sandbox_figure） |
 | `qa.py` | case_qa | 追问 → 文本答案；`SQLiteSession` 记忆存于 sessions.db | library 优先，必要时联网 |
 
 提示词集中在 `roles/prompts.py`：`PRINCIPLES`（所有角色共享）+ 角色流程；`build_instructions()` 负责拼接日期等动态上下文。
@@ -89,6 +92,7 @@ interrupt 存于 `interrupts` 表（open/resolved，含 response），可审计�
 
 ```
 Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文, 字符位置) ─► Finding(F#, 陈述, kind, 置信度, 状态) ─► Report [F#]
+                                         └─► Datapoint(D#, 指标/数值/单位/期间) ─► Figure(G#) ─► 报告图表
 ```
 
 1. `fetch_page` 抓取后自动入库（URL/内容哈希去重），生成 `S#`。
@@ -120,13 +124,16 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
 | `tasks` | 研究任务及 `SubReport` 结果、轮数、错误 |
 | `sources` + `source_fts` | 文档库元数据 + FTS5 全文索引 |
 | `evidence` / `findings` | 证据与论断 |
+| `datapoints` / `figures` / `assets` | 数据点（D#）、图表（G#，按报告版本，draft/selected/rejected）、外部图片与截图（A#，含许可证与署名） |
 | `interrupts` | 人工检查点 |
 | `events` / `llm_runs` / `spans` | 可观测性：工作流事件、token 用量、SDK trace span |
 | `learnings` | 学习门控预留（kind/scope/status：proposed/approved/rejected） |
 
 对话记忆单独存于 `sessions.db`（SDK `SQLiteSession`），只通过 `case_id` 与业务库关联，实现两者解耦。
 
-文件布局：`data/cases/<case_id>/library/S#.txt|json`、`reports/report_vN.md`、`workspaces/<task>/`（沙箱工作区：unix_local 下实时写入，docker 下在任务结束后导出）；
+文档库全文按 `data/cases/<id>/library/S#.txt` 解析（不依赖记录中的绝对路径），因此容器内（/app/data）与宿主机（./data）创建的案件可以互相读取。
+
+文件布局：`data/cases/<case_id>/library/S#.txt|json`、`reports/report_vN.md|docx|pdf`、`figures/vN/G#.png`、`assets/A#.*`、`workspaces/<task>/`（沙箱工作区：unix_local 下实时写入，docker 下在任务结束后导出）；
 `data/cache/fetch/` 是抓取缓存（TTL 见配置）。
 
 ## 7. Web 工具层（`web/`）
@@ -205,7 +212,94 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
    - 补救阶段如果也用尽回合，再退到 `tool_choice="none"` 强制输出。
    - 补救阶段使用 `agent.clone()`，因为 SandboxAgent 禁止同一个实例同时参与两个 run。
 
-## 9. 配置
+## 9. 报告生成与多模态（`report/`、`vision.py`）
+
+### 9.1 流程
+
+```
+synthesizer ─► FinalReport(+figure_plan, 各节 icon)
+   ▼
+illustrating（roles/illustrator.py）
+   1. 标准图表（report/figures.py，纯代码）：时间线（≥3 个可解析日期）、风险热力图（≥2 个风险 finding）、
+      股权/控制结构图（brief 中的 parent/subsidiary/shareholder；虚线 = 未独立核验）、指标图（同一指标/单位 ≥2 期）
+   2. illustrator agent（report.illustrate=true）：inspect_figure 视觉审阅 → make_chart 修正或补图 →
+      可选证据截图、Wikimedia 参考图 → 输出 FigureSelection（位置、图注、替代文本）
+   3. apply_selection 确定性校验：id/文件存在、章节名模糊匹配、外部图片须 approved、数量上限；
+      agent 失败或选择为空时回退到标准图表
+   ▼
+publishing（report/publisher.py）
+   Markdown（含图）→ python-docx（docx_builder.py）→ LibreOffice 转 PDF（pdf.py）→ 视觉版面检查（可选）
+```
+
+### 9.2 数据点与图表的可追溯性
+
+- `record_datapoint`（researcher 工具）：数值必须出现在所引用证据 E# 的原文中（`roles/tools.py::value_in_quote`，
+  支持千分位、括号负数和 million/bn 等量级词换算），否则拒绝。
+- 图表只能由 D#/F# 生成；`make_chart` 的规格经过校验：指标图单位必须一致（禁止双 y 轴）、最多 3 个系列、柱图从 0 起；
+  多系列柱图加 45°/135° 同色调斜纹，保证灰度打印可分辨。
+- 配色来自经过 CVD 校验的调色板（`report/style.py`）：分类色固定顺序；风险等级使用保留的状态色，且总是与图标和文字标签一起出现。
+- 每张图的图注下方附来源行，附录 C 列出图表使用的数据点和外部图片的许可证。
+
+### 9.3 Word 模板（`report/docx_builder.py`）
+
+样式由代码设定（A4、Calibri/Carlito、标题色、Caption、Evidence Quote 等），结构为：封面（风险徽章、元数据、免责声明）
+→ 目录（TOC 域，Word 打开时刷新；LibreOffice 转 PDF 时用 UNO 脚本 `report/scripts/lo_convert.py` 更新页码）
+→ 执行摘要 → 主体概况表 → 关键风险表 → 各主题章节（插图）→ 时间线 → 信息缺口 → 附录 A 证据索引 / B 来源 / C 数据与图片署名 / D 方法与负责任 AI 声明。
+`[F#]` 为指向证据索引书签的内部超链接，证据中的 `[S#]` 链接到来源表；图片带替代文本（docPr descr）。
+
+图标：`report/icons.py` 内置 Lucide 1.84（ISC 许可，2151 个，压缩 JSON），支持按名称和标签搜索；cairosvg 着色后栅格化。
+synthesizer 在提示词中拿到推荐图标列表，无效名称由 `icons.resolve` 按章节关键词兜底。
+
+### 9.4 多模态（通用接口）
+
+`vision.py::VisionService` 对上提供 `ask(images, prompt)`，对下有两种传输方式：
+
+| 传输方式 | 适用 | 说明 |
+|---|---|---|
+| `chat_completions` | DeepSeek、OpenAI、Gemini 的 OpenAI 兼容端点、Qwen-VL、vLLM … | user 消息中放 `image_url`（base64 data URL） |
+| `litellm` | Gemini 原生 API 等 | `litellm.acompletion`，由 LiteLLM 转为供应商原生格式 |
+
+`[llm.vision] mode`：
+- `tool`（默认）：图片单独发给视觉模型，agent 拿到文字审阅结果（`VERDICT: pass/revise` + 问题列表），结果写入 figure.review；
+- `native`：`inspect_figure` 直接返回 `ToolOutputImage`，由 agent 自己的模型看图。需要 `llm.api = responses` 或 `litellm`
+  （SDK 在 Chat Completions 的 tool 消息中会丢弃图片），否则自动降级为 `tool`；
+- `off`：只做确定性检查。
+
+视觉模型默认继承 `[llm]` 的端点、模型和 key；单独配置时 key 放在 `.env.local` 的 `DILIGENCE_LLM__VISION__API_KEY`。
+所有图片在上传前缩放（`max_image_px`）并重新编码；图片中的文字视为不可信数据。视觉调用计入 `llm_runs`（agent=`vision`）和案件 token 预算。
+`diligence check` 会发送一张合成测试图（数字 47 + 蓝色方块）检测视觉能力。
+
+用途：图表自审（inspect_figure）、参考图片审核（相关性、是否含可识别人物、水印）、PDF 版面检查（`report.layout_review_pages`）。
+
+实测（DeepSeek，真实 Hyflux 案件）：视觉模型共审阅 14 次，指出的问题都具体可操作，例如时间线标签被截断、负值标签压住坐标轴、括号标注错位、
+灰度打印下系列难以区分、证据截图里看不到引文。illustrator 据此重画，最终只选用审阅通过的 3 张图；第 1、3 页的版面检查结果均为 pass。
+其中 illustrator 的 token 消耗较高（约 130 万，主要来自沙箱自由制图的多轮迭代），因此增加了 `report.max_custom_charts`，
+在提示词中写明回合预算，并把 `illustrator_max_turns` 下调到 24。
+
+**接入 Gemini（原生）**：`config.toml` 中设 `llm.api = "litellm"`、`llm.model = "gemini/<模型名>"`、`base_url = ""`、
+`llm.vision.mode = "native"`；`.env.local` 中 `DILIGENCE_LLM__API_KEY` 填 Gemini API key。结构化输出若遇到 schema 兼容问题，改用 `structured_output = "prompt"`。
+
+### 9.5 外部图片（保守策略，`report/images.py`）
+
+- 参考图片只来自 Wikimedia Commons API（带许可证、作者、限制等元数据）：许可证必须在 `allowed_image_licenses` 白名单内，
+  NonFree 拒绝，`personality` 限制（可识别人物）默认拒绝；导入时再用视觉模型确认相关性、是否有人物；没有视觉模型时只接受 logo。
+- 证据图（`capture_screenshot`）：先用 Playwright 打开来源的实时页面（先展开 `<details>` 折叠内容），用 `window.find` 定位引文并叠加高亮框，截取引文附近区域；
+  如果页面是 PDF、引文已不在实时页面上或无法截图，则改为用**存档原文**渲染“证据摘录卡”（引文高亮 + 前后文 + 来源与访问日期，`charts.evidence_card`），
+  这种图可以离线核查，不受网页后续改动影响。
+- 下载走抓取器的 SSRF 检查（含重定向后的地址），并用 Pillow 校验和重新编码（去除元数据和活动内容），按 sha256 去重。
+
+### 9.6 运行环境
+
+| 依赖 | 用途 | 缺失时 |
+|---|---|---|
+| Graphviz `dot` | 结构图 | 跳过结构图（`check` 中提示） |
+| LibreOffice（+ python3-uno） | PDF（+ 目录页码） | 不生成 PDF / 目录无页码 |
+| libcairo | 图标栅格化 | 文档不带图标 |
+| Playwright Chromium | 证据截图 | 不截图 |
+
+后端镜像已包含全部依赖；沙箱镜像包含 matplotlib、Graphviz 和字体，供 illustrator 在沙箱中自由制图（默认 2 GB 内存、2 CPU、512 进程）。
+
+## 10. 配置
 
 `config.toml`（默认值）→ `.env.local`（密钥）→ 环境变量 `DILIGENCE_<SECTION>__<KEY>`（优先级最高）。
 加载逻辑在 `config.py`：从 cwd 向上查找含 `config.toml` 的目录作为项目根，也可用 `DILIGENCE_ROOT` 指定。
@@ -218,11 +312,14 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
   - `[llm.extra_body]`：厂商特有字段，原样合并进请求体，例如思考开关。
 - `[workflow]`：检查点开关、各角色 `max_turns`、`max_tasks`、`max_parallel_workers`、`worker_max_rounds`、`max_case_tokens`、
   `search_budget`/`fetch_budget`（按角色设置单次运行的工具预算）、`dimensions`（规划维度）、`report_language`。
+- `[llm.vision]`：见 9.4；`[report]`：输出格式、是否运行 illustrator、图表/证据图/参考图/沙箱自由制图数量上限、许可证白名单、PDF 引擎、版面检查页数。
+  开发调试可用 `diligence illustrate <case_id> [--feedback "..."]` 对最新报告版本重新配图并重新发布。
+- `llm.api = "litellm"`：所有 agent 经 LiteLLM 调用供应商原生 API（`llm.model_provider_for` 返回 `LitellmKeyProvider`）。
 - `[fetch]`/`[search]`/`[sandbox]`：见文件内注释。
 
 Tracing：`llm.configure_llm` 用 `SqliteTraceProcessor` 替换 SDK 默认的 OpenAI 上传器，trace 只写本地 `spans` 表。
 
-## 10. 测试
+## 11. 测试
 
 ```bash
 cd backend && uv run pytest -q
@@ -239,12 +336,14 @@ cd backend && uv run pytest -q
 - `test_runner.py`：所有 `output_type` 和工具 schema 都兼容 strict JSON schema；验证 max_turns 兜底。
 - `test_cli.py`：用模拟键盘输入驱动交互式 CLI。
 - `test_units.py`：引文定位、存储、规划归一化、来源分级、HTTP 抓取（respx）与安全拦截。
+- `test_report.py`：图表渲染与校验、数据点数值校验、图标、许可证策略（模拟 Commons API）、视觉三种模式（假视觉后端）、
+  带图表的全流程 + docx 结构（书签、超链接、替代文本）、illustrator 失败回退、`figures` 审阅动作、PDF 导出（有 LibreOffice 时）。
 
 联网冒烟测试：`uv run diligence check`、`search`、`fetch`。真实 LLM 全流程：`run … --auto --stop-after brief` 逐段验证。
 
 新增 agent 时，在 `FakeModel` 中加对应的 `_<role>` 脚本，并在 `_role` 的 marker 表里登记提示词片段。
 
-## 11. 开发路线（剩余模块）
+## 12. 开发路线（剩余模块）
 
 | 优先级 | 模块 | 要点 |
 |---|---|---|
@@ -255,10 +354,13 @@ cd backend && uv run pytest -q
 | P2 | React 前端（pnpm） | 案件列表、Brief 确认、计划审批、实时进度、报告审阅（引文悬浮显示证据）、学习收件箱、trace |
 | P2 | 护栏增强 / MCP | 注入检测、PII 脱敏；把结构化公开数据源（GLEIF、SEC EDGAR、Wikidata）封装成 MCP server |
 
-## 12. 已知限制
+## 13. 已知限制
 
 - 来源分级是基于域名表的启发式规则；DDGS 结果受上游搜索引擎限流影响。
 - 引文模糊匹配阈值为 0.85，对极短引文（<8 字符）一律拒绝，工具层要求 ≥20 字符。
 - `unix_local` 没有 OS 级隔离；`docker` 沙箱依赖宿主机 docker.sock。
 - researcher 的 token 消耗较高（实测单个任务约 80 万 token，主要是输入上下文）；可以调低 `researcher_max_turns`、`search_budget` / `fetch_budget`，或把 researcher 换成更便宜的模型。
-- 报告语言由 `workflow.report_language` 控制，提示词本身是英文。
+- 报告与整个程序目前按英文设计。
+- 宿主机运行时，结构图需要安装 Graphviz、PDF 需要 LibreOffice；容器内已包含。
+- 证据截图来自页面的实时版本，可能与存档时内容不同（找不到引文时会在图注中注明）。
+- DOCX 打开时 Word 会提示更新域（用于刷新目录页码）。

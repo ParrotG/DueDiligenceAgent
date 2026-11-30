@@ -268,6 +268,76 @@ async def record_evidence(
     return f"Recorded {evidence_id} from {source_id} [{src.tier}, {src.site}]{fuzzy}."
 
 
+_SCALES = {"trillion": 1e12, "tn": 1e12, "billion": 1e9, "bn": 1e9, "b": 1e9, "million": 1e6,
+           "mn": 1e6, "mln": 1e6, "m": 1e6, "thousand": 1e3, "k": 1e3}
+_NUMBER = re.compile(
+    r"(?P<neg>[-\u2212(])?\s?(?:[A-Z]{0,3}\$|[$€£¥])?\s?(?P<num>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?P<dec>\d+))?\)?"
+    r"\s?(?P<scale>trillion|billion|million|thousand|tn|bn|mln|mn|[bmk])?(?![a-z])", re.IGNORECASE)
+
+
+def numbers_in(text: str) -> list[float]:
+    """All numeric values stated in ``text``, also expanded by their scale word (e.g. 1.2 billion)."""
+    values: list[float] = []
+    for m in _NUMBER.finditer(text or ""):
+        base = float(m.group("num").replace(",", "") + ("." + m.group("dec") if m.group("dec") else ""))
+        cands = [base]
+        if scale := m.group("scale"):
+            cands.append(base * _SCALES[scale.lower()])
+        if m.group("neg"):
+            cands += [-c for c in cands]
+        values.extend(cands)
+    return values
+
+
+def value_in_quote(value: float, quote: str) -> bool:
+    for n in numbers_in(quote):
+        for cand in (n, abs(n)):
+            if abs(abs(value) - cand) <= max(1e-9, abs(cand) * 0.005):
+                return True
+    return False
+
+
+@function_tool
+async def record_datapoint(
+    ctx: RunContextWrapper[AgentContext], evidence_id: str, metric: str, value: float, unit: str,
+    period: str, entity: str = "",
+) -> str:
+    """Record a quantitative datapoint (for charts and tables) backed by recorded evidence.
+
+    The number must be stated in the evidence quote (in the same or an expanded scale, e.g. quote
+    "S$1.2 billion" -> value 1.2 with unit "SGD billion", or value 1200000000 with unit "SGD").
+
+    Args:
+        evidence_id: E# id whose quote states the number (record_evidence first).
+        metric: Metric name, consistent across periods, e.g. "Revenue", "Net profit", "Total borrowings".
+        value: Numeric value; negative for losses / outflows.
+        unit: Unit including currency and scale, e.g. "SGD million", "USD", "%", "employees".
+        period: Period the value refers to, e.g. "FY2019", "2020", "Q3 2021", "2021-06-30".
+        entity: Entity the value refers to if not the subject itself (e.g. a subsidiary), else "".
+    """
+    c = ctx.context
+    ev = next(iter(c.services.store.get_evidence(c.case_id, [evidence_id.strip()])), None)
+    if ev is None:
+        return f"Unknown evidence id {evidence_id}. Record the quote with record_evidence first."
+    if not metric.strip() or not unit.strip() or not period.strip():
+        return "metric, unit and period are required."
+    if not value_in_quote(value, ev.quote):
+        return (
+            f"REJECTED: the value {value:g} does not appear in {ev.id}'s quote. Datapoints must restate a "
+            "number from the quote (same figure, optionally expanded by its scale word). Record a quote "
+            "that states this number first."
+        )
+    from ..schemas import DatapointRecord
+
+    dp_id = c.services.store.next_id(c.case_id, "D")
+    c.services.store.insert_datapoint(DatapointRecord(
+        id=dp_id, case_id=c.case_id, metric=metric.strip(), value=float(value), unit=unit.strip(),
+        period=period.strip(), entity=entity.strip(), evidence_id=ev.id, task_id=c.task_id,
+        created_by=c.agent_label,
+    ))
+    return f"Recorded {dp_id}: {metric} {period} = {value:g} {unit} (evidence {ev.id}, {ev.source_id})."
+
+
 @function_tool
 async def list_my_evidence(ctx: RunContextWrapper[AgentContext]) -> str:
     """List the evidence recorded so far for the current task (ids, sources and quotes)."""
@@ -282,7 +352,7 @@ async def list_my_evidence(ctx: RunContextWrapper[AgentContext]) -> str:
 BRIEF_TOOLS = [web_search, fetch_page, read_source, find_in_source, search_library]
 RESEARCH_TOOLS = [
     web_search, fetch_page, read_source, find_in_source, search_library, record_evidence,
-    list_my_evidence,
+    record_datapoint, list_my_evidence,
 ]
 VERIFIER_TOOLS = [web_search, fetch_page, read_source, find_in_source, search_library, record_evidence]
 QA_TOOLS = [search_library, read_source, find_in_source, web_search, fetch_page]

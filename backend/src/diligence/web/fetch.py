@@ -12,6 +12,8 @@ Pipeline for one URL:
 
 from __future__ import annotations
 
+from typing import Any
+
 import asyncio
 import hashlib
 import io
@@ -141,6 +143,75 @@ class Fetcher:
         if use_cache:
             self._cache_put(url, render, doc)
         return doc
+
+    async def get_json(self, url: str, params: dict | None = None) -> Any:
+        """GET a JSON API (e.g. Wikimedia Commons) with the configured user agent."""
+        self._check_url(url)
+        headers = {"Accept": "application/json"}
+        if ua := self._user_agent_for(url):
+            headers["User-Agent"] = ua
+        async with self._sem:
+            resp = await self._http().get(url, params=params, headers=headers)
+        if resp.status_code >= 400:
+            raise FetchError(f"HTTP {resp.status_code} for {url}")
+        return resp.json()
+
+    async def download(self, url: str, *, max_bytes: int = 8_000_000, accept: str = "image/*") -> tuple[bytes, str, str]:
+        """Download a binary resource (images). Returns ``(body, content_type, final_url)``."""
+        self._check_url(url)
+        headers = {"Accept": accept}
+        if ua := self._user_agent_for(url):
+            headers["User-Agent"] = ua
+        async with self._sem:
+            async with self._http().stream("GET", url, headers=headers) as resp:
+                final_url = str(resp.url)
+                self._check_url(final_url)  # redirects must not lead to private hosts either
+                if resp.status_code >= 400:
+                    raise FetchError(f"HTTP {resp.status_code} for {url}")
+                ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+                chunks, size = [], 0
+                async for chunk in resp.aiter_bytes():
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise FetchError(f"resource larger than {max_bytes} bytes: {url}")
+                    chunks.append(chunk)
+        return b"".join(chunks), ctype, final_url
+
+    async def screenshot(self, url: str, *, highlight: list[str] | None = None, width: int = 900,
+                         height: int = 1000, scale: float = 2.0) -> tuple[bytes, bool]:
+        """Screenshot a page, optionally highlighting the first matching text snippet.
+
+        Returns ``(png, highlighted)``. The capture is clipped around the highlight when found.
+        """
+        self._check_url(url)
+        if not self.settings.playwright_enabled or self._pw_unavailable:
+            raise FetchError("Playwright is disabled or unavailable")
+        browser = await self._get_browser()
+        context = await browser.new_context(
+            user_agent=self.settings.user_agent, viewport={"width": width, "height": height},
+            device_scale_factor=scale,
+        )
+        try:
+            page = await context.new_page()
+            timeout_ms = int(self.settings.playwright_timeout_s * 1000)
+            resp = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            if resp is not None and resp.status >= 400:
+                raise FetchError(f"HTTP {resp.status} for {url}")
+            self._check_url(page.url)
+            try:
+                await page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 6000))
+            except Exception:
+                pass
+            box = await page.evaluate(_HIGHLIGHT_JS, [h for h in (highlight or []) if h]) if highlight else None
+            clip = None
+            if box:
+                top = max(0, box["top"] - 140)
+                bottom = min(height, box["bottom"] + 140)
+                clip = {"x": 0, "y": top, "width": width, "height": max(200, bottom - top)}
+            png = await page.screenshot(type="png", clip=clip)
+            return png, bool(box)
+        finally:
+            await context.close()
 
     # ------------------------------------------------------------ helpers
     def _check_url(self, url: str) -> None:
@@ -325,6 +396,40 @@ class Fetcher:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(doc.to_dict(), ensure_ascii=False), "utf-8")
+
+
+# Find the first snippet on the page (window.find), overlay a highlight on its client rects and
+# return their vertical extent relative to the viewport (after scrolling it into view).
+_HIGHLIGHT_JS = """
+(cands) => {
+  // reveal collapsed content (e.g. <details>) so that hidden passages can be found
+  document.querySelectorAll('details:not([open])').forEach(d => d.setAttribute('open', ''));
+  for (const c of cands) {
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    window.scrollTo(0, 0);
+    if (!window.find(c, false, false, true, false, false, false) || !sel.rangeCount) continue;
+    const range = sel.getRangeAt(0);
+    const el = range.startContainer.parentElement;
+    if (el) el.scrollIntoView({block: 'center'});
+    const rects = Array.from(range.getClientRects());
+    sel.removeAllRanges();
+    if (!rects.length) continue;
+    let top = Infinity, bottom = -Infinity;
+    for (const r of rects) {
+      const d = document.createElement('div');
+      Object.assign(d.style, {position: 'absolute', left: (r.left + scrollX - 2) + 'px',
+        top: (r.top + scrollY - 1) + 'px', width: (r.width + 4) + 'px', height: (r.height + 2) + 'px',
+        background: 'rgba(255, 213, 0, 0.40)', outline: '2px solid #e0a800', zIndex: 2147483647,
+        pointerEvents: 'none'});
+      document.body.appendChild(d);
+      top = Math.min(top, r.top); bottom = Math.max(bottom, r.bottom);
+    }
+    return {top, bottom};
+  }
+  return null;
+}
+"""
 
 
 def _clean_text(text: str) -> str:

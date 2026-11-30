@@ -186,7 +186,23 @@ class KeyRisk(BaseModel):
 
 class ReportSection(BaseModel):
     heading: str
+    icon: str = Field(description="Lucide icon name for the section heading (e.g. 'scale', 'landmark'), or ''.")
     body: str = Field(description="Markdown paragraphs; every factual sentence cites findings as [F#].")
+
+
+FigureKind = Literal[
+    "timeline", "risk_overview", "metric_chart", "ownership_structure",
+    "evidence_screenshot", "reference_image", "custom",
+]
+
+
+class FigureRequest(BaseModel):
+    """A figure the report editor would like the illustrator to produce."""
+
+    kind: FigureKind
+    purpose: str = Field(description="What the reader should learn from the figure.")
+    section_heading: str = Field(description="Heading of the report section where it belongs.")
+    data_refs: list[str] = Field(description="Ids the figure is based on: D# datapoints, F# findings or E# evidence.")
 
 
 class TimelineEntry(BaseModel):
@@ -205,6 +221,27 @@ class FinalReport(BaseModel):
     timeline: list[TimelineEntry]
     information_gaps: list[str]
     excluded_notes: str = Field(description="Low-relevance material intentionally left out, briefly.")
+    figure_plan: list[FigureRequest] = Field(
+        description="0-6 figures that would help the reader (only where data exists)."
+    )
+
+
+# --------------------------------------------------------------------------
+# Stage 5c: Illustration
+# --------------------------------------------------------------------------
+class FigurePlacement(BaseModel):
+    figure_id: str = Field(description="G# id of a figure created in this case.")
+    section_heading: str = Field(
+        description="Report section heading to place it under, or one of: executive_summary, "
+        "key_risks, timeline, appendix."
+    )
+    caption: str = Field(description="One-sentence caption stating what the figure shows.")
+    alt_text: str = Field(description="Accessible description of the figure content for screen readers.")
+
+
+class FigureSelection(BaseModel):
+    figures: list[FigurePlacement] = Field(description="Figures to include, in reading order.")
+    notes: str = Field(description="Short notes on review outcomes and figures left out.")
 
 
 # --------------------------------------------------------------------------
@@ -237,6 +274,69 @@ class EvidenceRecord(BaseModel):
     note: str = ""
     task_id: str | None = None
     created_by: str = ""
+
+
+class DatapointRecord(BaseModel):
+    """A quantitative fact (metric value for a period) backed by one evidence quote."""
+
+    id: str
+    case_id: str
+    metric: str
+    value: float
+    unit: str
+    period: str
+    entity: str
+    evidence_id: str
+    note: str = ""
+    task_id: str | None = None
+    created_by: str = ""
+
+
+class FigureRecord(BaseModel):
+    id: str
+    case_id: str
+    kind: str
+    title: str
+    caption: str = ""
+    alt_text: str = ""
+    spec: dict = Field(default_factory=dict)
+    finding_ids: list[str] = Field(default_factory=list)
+    datapoint_ids: list[str] = Field(default_factory=list)
+    source_ids: list[str] = Field(default_factory=list)
+    asset_id: str = ""
+    path: str = ""                 # relative to the case directory
+    width: int = 0
+    height: int = 0
+    status: str = "draft"          # draft | selected | rejected
+    order: int = 0                 # reading order among selected figures
+    section: str = ""
+    review: str = ""
+    report_version: int = 0
+    origin: str = "generated"      # generated | sandbox | external
+    created_by: str = ""
+
+
+class AssetRecord(BaseModel):
+    """An external or captured image with provenance and licence information."""
+
+    id: str
+    case_id: str
+    kind: str                      # photo | logo | screenshot | image
+    url: str
+    page_url: str
+    title: str
+    license: str
+    license_url: str = ""
+    author: str = ""
+    attribution: str = ""
+    path: str = ""
+    mime: str = ""
+    width: int = 0
+    height: int = 0
+    sha256: str = ""
+    status: str = "candidate"      # candidate | approved | rejected
+    review: str = ""
+    source_id: str = ""
 
 
 class FindingRecord(BaseModel):

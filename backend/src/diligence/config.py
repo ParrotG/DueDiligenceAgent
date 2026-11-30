@@ -52,6 +52,7 @@ class RoleModels(BaseModel):
     critic: str = ""
     verifier: str = ""
     synthesizer: str = ""
+    illustrator: str = ""
 
 
 ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -67,12 +68,38 @@ class RoleReasoningEffort(BaseModel):
     critic: ReasoningEffort = ""
     verifier: ReasoningEffort = ""
     synthesizer: ReasoningEffort = ""
+    illustrator: ReasoningEffort = ""
+
+
+class VisionSettings(BaseModel):
+    """Image understanding (figure self-review, reference-image vetting, layout QA).
+
+    * ``off``    no image understanding; figures are linted deterministically only.
+    * ``tool``   (generic) ``inspect_image`` sends the image in a separate request to the vision
+                 model and returns its textual review. Works with any OpenAI-compatible
+                 multimodal endpoint and with every ``llm.api``.
+    * ``native`` the image is returned to the calling agent itself as a tool-output image, so its
+                 own model looks at it. Needs ``llm.api = "responses"`` or ``"litellm"``; with
+                 ``chat_completions`` it falls back to ``tool``.
+    Empty ``model`` / ``api`` / ``base_url`` / ``api_key`` inherit the main ``[llm]`` values.
+    """
+
+    mode: Literal["off", "tool", "native"] = "tool"
+    model: str = ""
+    api: Literal["", "chat_completions", "litellm"] = ""
+    base_url: str = ""
+    api_key: SecretStr = SecretStr("")
+    max_image_px: int = 1280
+    detail: Literal["auto", "low", "high"] = "auto"
+    timeout_s: float = 90
 
 
 class LLMSettings(BaseModel):
     base_url: str = ""
     api_key: SecretStr = SecretStr("")
-    api: Literal["chat_completions", "responses"] = "chat_completions"
+    # chat_completions / responses: OpenAI SDK client against ``base_url``.
+    # litellm: LiteLLM provider-native APIs (e.g. model "gemini/gemini-2.5-flash" -> Gemini API).
+    api: Literal["chat_completions", "responses", "litellm"] = "chat_completions"
     model: str = "gpt-5-mini"
     structured_output: Literal["json_schema", "json_object", "prompt"] = "json_schema"
     temperature: float | None = None
@@ -84,6 +111,7 @@ class LLMSettings(BaseModel):
     role_reasoning_effort: RoleReasoningEffort = Field(default_factory=RoleReasoningEffort)
     # Provider-specific extra request-body fields (e.g. a vendor's thinking on/off switch).
     extra_body: dict[str, Any] = Field(default_factory=dict)
+    vision: VisionSettings = Field(default_factory=VisionSettings)
 
     def model_for(self, role: str) -> str:
         """Return the model name configured for an agent role."""
@@ -140,6 +168,7 @@ class WorkflowSettings(BaseModel):
     salvage_turns: int = 8
     verifier_max_turns: int = 12
     synthesizer_max_turns: int = 6
+    illustrator_max_turns: int = 24
     max_case_tokens: int = 1_500_000
     dimensions: list[str] = Field(default_factory=list)
     search_budget: dict[str, int] = Field(
@@ -154,10 +183,33 @@ class SandboxSettings(BaseModel):
     backend: Literal["none", "unix_local", "docker"] = "none"
     docker_image: str = "diligencebrief-sandbox:latest"
     docker_network: Literal["none", "default"] = "none"
-    docker_memory: str = "1g"
-    docker_cpus: float = 1.0
-    docker_pids_limit: int = 256
-    exec_timeout_s: float = 60
+    docker_memory: str = "2g"
+    docker_cpus: float = 2.0
+    docker_pids_limit: int = 512
+    exec_timeout_s: float = 120
+
+
+class ReportSettings(BaseModel):
+    """Report production: figures, reference images and document formats."""
+
+    formats: list[Literal["md", "docx", "pdf"]] = Field(default_factory=lambda: ["md", "docx", "pdf"])
+    illustrate: bool = True             # run the illustrator agent (else standard figures only)
+    max_figures: int = 8
+    max_metric_charts: int = 3
+    max_custom_charts: int = 3          # charts drawn by the illustrator in the sandbox
+    evidence_screenshots: int = 2       # max highlighted screenshots of evidence pages
+    reference_images: int = 1           # max external reference images (Wikimedia Commons)
+    allowed_image_licenses: list[str] = Field(
+        default_factory=lambda: ["cc0", "public domain", "pd", "cc by", "cc by-sa"]
+    )
+    allow_people_images: bool = False
+    figure_dpi: int = 200
+    pdf_engine: Literal["auto", "libreoffice", "none"] = "auto"
+    soffice_path: str = ""              # "" = search PATH
+    uno_python: str = ""                # python with the `uno` module ("" = auto: /usr/bin/python3)
+    convert_timeout_s: float = 180
+    layout_review_pages: int = 2        # PDF pages checked by the vision model (0 = off)
+    organisation: str = "DiligenceBrief"  # shown on the cover / header
 
 
 class Settings(BaseSettings):
@@ -178,6 +230,7 @@ class Settings(BaseSettings):
     storage: StorageSettings = Field(default_factory=StorageSettings)
     workflow: WorkflowSettings = Field(default_factory=WorkflowSettings)
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
+    report: ReportSettings = Field(default_factory=ReportSettings)
 
     @classmethod
     def settings_customise_sources(
@@ -219,6 +272,9 @@ class Settings(BaseSettings):
     def resolved_api_key(self) -> str:
         """API key from settings, falling back to the conventional ``OPENAI_API_KEY``."""
         return self.llm.api_key.get_secret_value() or os.environ.get("OPENAI_API_KEY", "")
+
+    def resolved_vision_key(self) -> str:
+        return self.llm.vision.api_key.get_secret_value() or self.resolved_api_key()
 
 
 @lru_cache(maxsize=1)

@@ -24,7 +24,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /opt/ms-playwright
 
-# 3) application code
+# 3) report rendering: Graphviz (structure diagrams), LibreOffice Writer + UNO (DOCX -> PDF with
+#    an updated contents page), cairo (icon rasterisation) and metric-compatible fonts
+#    (Carlito = Calibri metrics, used by the Word template).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        graphviz libreoffice-writer-nogui python3-uno libcairo2 \
+        fonts-crosextra-carlito fonts-dejavu-core fonts-liberation2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# 4) application code
 COPY src ./src
 RUN uv sync --frozen --no-dev
 

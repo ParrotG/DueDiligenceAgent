@@ -7,12 +7,14 @@ FROM python:3.12-slim-bookworm
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ripgrep jq poppler-utils file procps less ca-certificates \
+        ripgrep jq poppler-utils file procps less ca-certificates graphviz \
+        fonts-crosextra-carlito fonts-dejavu-core fonts-liberation2 \
     && rm -rf /var/lib/apt/lists/*
 
 # Data-analysis toolbox available to agents (no network at run time, so pre-install).
 RUN pip install --no-cache-dir \
-        pandas numpy pypdf openpyxl lxml beautifulsoup4 python-dateutil rapidfuzz tabulate
+        pandas numpy pypdf openpyxl lxml beautifulsoup4 python-dateutil rapidfuzz tabulate \
+        matplotlib graphviz pillow
 
 # Unprivileged user owning the workspace.
 RUN useradd --create-home --uid 1000 sandbox \
@@ -21,6 +23,8 @@ RUN useradd --create-home --uid 1000 sandbox \
 
 USER sandbox
 WORKDIR /workspace
+# Warm the Matplotlib font cache at build time (the container has no network and a short life).
+RUN python3 -c "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt; plt.figure()"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MPLBACKEND=Agg
 
 # The backend overrides the entrypoint to keep the container alive (`tail -f /dev/null`).

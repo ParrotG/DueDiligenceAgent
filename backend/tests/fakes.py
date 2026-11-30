@@ -101,7 +101,7 @@ class FakeModel(Model):
         markers = {  # order matters: the critic prompt also mentions "research worker"
             "You are the critic": "critic", "intake router": "intake", "research-brief analyst": "brief",
             "research planner": "planner", "You are a research worker": "researcher", "fact-checker": "verifier",
-            "report editor": "synthesizer", "follow-up questions": "qa",
+            "report editor": "synthesizer", "report illustrator": "illustrator", "follow-up questions": "qa",
         }
         for marker, role in markers.items():
             if marker in (instructions or ""):
@@ -227,10 +227,33 @@ class FakeModel(Model):
             "executive_summary": f"Acme shows elevated risk {cites} and a bogus cite [F999].",
             "key_risks": [{"title": "Disclosed issues", "severity": "high", "description": f"See {cites}",
                            "finding_ids": ids + ["F999"]}],
-            "sections": [{"heading": "Legal", "body": f"Details {cites}."}],
-            "timeline": [{"date": "2021", "event": "Disclosure", "finding_ids": ids[:1]}],
+            "sections": [{"heading": "Legal", "icon": "gavel", "body": f"Details {cites}."},
+                         {"heading": "Financial condition", "icon": "not-an-icon", "body": f"Figures {cites}."}],
+            "timeline": [{"date": "2021", "event": "Disclosure", "finding_ids": ids[:1]},
+                         {"date": "2019-05", "event": "Bond issue", "finding_ids": ids[:1]},
+                         {"date": "May 2022", "event": "Lawsuit filed", "finding_ids": ids[:1]}],
             "information_gaps": ["private financials"], "excluded_notes": "",
+            "figure_plan": [{"kind": "timeline", "purpose": "show sequence", "section_heading": "timeline",
+                             "data_refs": ids[:1]}],
         })
+
+    def _illustrator(self, text, outs):
+        figs = re.findall(r"^(G\d+) \[(\w+)\]", text, flags=re.M)
+        if len(outs) == 0:
+            return self._call("list_figures", {})
+        if len(outs) == 1 and figs:
+            return self._call("inspect_figure", {"figure_id": figs[0][0], "focus": ""})
+        if len(outs) <= 2:
+            return self._call("make_chart", {"kind": "risk_overview", "title": "Risk overview (redrawn)",
+                                             "spec_json": "{}"})
+        new = re.search(r"Created (G\d+)", outs[2])
+        chosen = ([{"figure_id": figs[0][0], "section_heading": "TIMELINE", "caption": "Events [F1].",
+                    "alt_text": "Timeline of events"}] if figs else [])
+        if new:
+            chosen.append({"figure_id": new.group(1), "section_heading": "legal", "caption": "Risk overview.",
+                           "alt_text": "Heatmap"})
+        chosen.append({"figure_id": "G999", "section_heading": "Legal", "caption": "bogus", "alt_text": ""})
+        return self._final({"figures": chosen, "notes": "ok"})
 
     def _qa(self, text, outs):
         if not outs:

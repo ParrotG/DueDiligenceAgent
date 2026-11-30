@@ -8,13 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings, get_settings
-from .llm import configure_llm
+from .llm import configure_llm, model_provider_for
 from .observability import EventBus, SqliteTraceProcessor
 from .sandbox import SandboxProvider
 from .storage.db import Database
 from .storage.library import DocumentLibrary
 from .storage.store import CaseStore
 from .web.fetch import Fetcher
+from .vision import build_vision
 from .web.search import WebSearcher
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,8 @@ class Services:
     sandbox: SandboxProvider
     # Optional Agents SDK ModelProvider override (used by offline tests / alternative backends).
     model_provider: Any = field(default=None)
+    # Image understanding service (None = disabled / not configured).
+    vision: Any = field(default=None)
 
     @property
     def sessions_db(self) -> Path:
@@ -54,6 +57,8 @@ class Services:
         )
         if with_llm:
             configure_llm(settings, trace_processors=[SqliteTraceProcessor(store)])
+            services.model_provider = model_provider_for(settings)
+            services.vision = build_vision(settings, store)
         return services
 
     async def aclose(self) -> None:

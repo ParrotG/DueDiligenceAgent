@@ -10,7 +10,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -123,6 +123,45 @@ CREATE TABLE IF NOT EXISTS findings (
     verifier_note TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
+    PRIMARY KEY (case_id, id)
+);
+
+-- Quantitative datapoints (metric/value/period) backed by one evidence quote.
+CREATE TABLE IF NOT EXISTS datapoints (
+    case_id     TEXT NOT NULL REFERENCES cases(id),
+    id          TEXT NOT NULL,
+    metric      TEXT NOT NULL,
+    value       REAL NOT NULL,
+    unit        TEXT NOT NULL,
+    period      TEXT NOT NULL,
+    entity      TEXT NOT NULL DEFAULT '',
+    evidence_id TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    task_id     TEXT,
+    created_by  TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (case_id, id)
+);
+
+-- Figures (charts, diagrams, screenshots, reference images) for a report version.
+CREATE TABLE IF NOT EXISTS figures (
+    case_id        TEXT NOT NULL REFERENCES cases(id),
+    id             TEXT NOT NULL,
+    data           TEXT NOT NULL,              -- JSON FigureRecord
+    status         TEXT NOT NULL,
+    report_version INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (case_id, id)
+);
+
+-- External / captured images with provenance and licence.
+CREATE TABLE IF NOT EXISTS assets (
+    case_id     TEXT NOT NULL REFERENCES cases(id),
+    id          TEXT NOT NULL,
+    data        TEXT NOT NULL,                 -- JSON AssetRecord
+    status      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
     PRIMARY KEY (case_id, id)
 );
 
