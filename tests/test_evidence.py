@@ -69,6 +69,8 @@ class ClaimCheckTests(TestCase):
         self.assertEqual(result.status, "needs_review")
         self.assertIn("55% shareholding is supported", result.supported)
         self.assertIn("voting-rights percentage needs review: E1 discloses shareholding only", result.issues[0])
+        devoted = "North Ltd, devoted to retail, held 55% of the shares of Example Holdings Ltd as at 30 June 2025."
+        self.assertEqual(self.check(evidence(devoted), value="55%", quote=devoted).status, "needs_review")
         inverse = self.check(metric="shareholding")
         self.assertIn("shareholding needs review: E1 discloses voting-rights percentage only", inverse.issues[0])
 

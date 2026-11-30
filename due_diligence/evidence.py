@@ -176,11 +176,14 @@ OWNERSHIP_WORDS = VOTING_WORDS + SHARE_WORDS + (
 )
 
 
+_VOTING = re.compile(r"\bvot(?:e|es|ed|ing)\b|表决权|投票权")
+
+
 def scope(text: str) -> set[str]:
     """Report which ownership measures an excerpt actually talks about."""
     text = normalize(text)
     found = set()
-    if any(word in text for word in VOTING_WORDS):
+    if _VOTING.search(text):  # word boundary: "devoted" is not a voting disclosure
         found.add("voting_rights")
     if any(word in text for word in SHARE_WORDS):
         found.add("shareholding")
@@ -328,7 +331,7 @@ def review_gaps(draft: str, claims: list[Claim], checks: list[ClaimCheck],
             word in normalize(sentence) for word in OWNERSHIP_WORDS
         ):
             gaps.append(f'Ownership figure without an evidence ID: "{sentence.strip()}"')
-    if any(word in normalize(request_text) for word in VOTING_WORDS + ("表决", "投票")) and not any(
+    if re.search(r"\bvot(?:e|es|ed|ing)\b|表决|投票", normalize(request_text)) and not any(
         claim.metric == "voting_rights" for claim in claims
     ):
         gap = "No cited evidence verifies the voting-rights percentage."
