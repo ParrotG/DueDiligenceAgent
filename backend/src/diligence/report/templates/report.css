@@ -1,0 +1,133 @@
+/* DiligenceBrief report: one stylesheet for the web review view (screen) and the PDF (print,
+   WeasyPrint / CSS Paged Media). Colours mirror report/style.py. */
+
+:root {
+  --ink: #191919;
+  --ink-2: #666666;
+  --grid: #e6e6e6;
+  --accent: #0e3d7e;
+  --accent-soft: #eaf2fd;
+  --panel: #f6f8fb;
+  --font: "Carlito", "Calibri", "Liberation Sans", "Arial", "DejaVu Sans", sans-serif;
+}
+
+* { box-sizing: border-box; }
+html { font-family: var(--font); font-size: 10.5pt; color: var(--ink); line-height: 1.38; }
+body { margin: 0; }
+p { margin: 0 0 6pt; }
+ul, ol { margin: 0 0 6pt; padding-left: 18pt; }
+li { margin-bottom: 3pt; }
+a { color: var(--accent); text-decoration: none; }
+code { font-family: "DejaVu Sans Mono", Consolas, monospace; font-size: 9pt; }
+.small { font-size: 8.5pt; color: var(--ink-2); }
+.muted { color: var(--ink-2); font-size: 8.5pt; }
+.icon { display: inline-block; vertical-align: -3px; margin-right: 6pt; flex: none; }
+
+h2.section-heading {
+  font-size: 16pt; color: var(--accent); margin: 18pt 0 8pt; font-weight: 700;
+  display: flex; align-items: center; page-break-after: avoid; break-after: avoid;
+  border-bottom: 1px solid var(--grid); padding-bottom: 4pt;
+}
+h3 { font-size: 12pt; margin: 12pt 0 4pt; break-after: avoid; }
+.chapter { margin-bottom: 8pt; }
+
+/* ---------------------------------------------------------------- cover */
+.cover { padding-top: 40pt; }
+.kicker { font-size: 9pt; font-weight: 700; color: var(--ink-2); letter-spacing: .04em; }
+.title { font-size: 26pt; color: var(--accent); margin: 6pt 0 6pt; line-height: 1.15; }
+.subject { font-size: 14pt; margin-bottom: 4pt; }
+.purpose { color: var(--ink-2); margin-bottom: 18pt; }
+.badge {
+  display: inline-flex; align-items: center; padding: 8pt 14pt; font-weight: 700; font-size: 13pt;
+  margin: 6pt 0 14pt; border-radius: 3pt;
+}
+.badge.small { font-size: 10.5pt; padding: 5pt 10pt; margin: 0 0 8pt; }
+table.meta { border-collapse: collapse; width: 100%; margin-bottom: 24pt; }
+table.meta th, table.meta td { border: 1px solid var(--grid); padding: 4pt 7pt; text-align: left; vertical-align: top; }
+table.meta th { width: 28%; }
+.notice { background: var(--accent-soft); padding: 9pt 12pt; border-radius: 3pt; }
+.notice-title { display: flex; align-items: center; margin-bottom: 3pt; }
+.notice p { font-size: 9pt; margin: 0; }
+
+/* ---------------------------------------------------------------- contents */
+.toc-title { font-size: 16pt; color: var(--accent); margin: 0 0 10pt; }
+.toc ol { list-style: none; padding: 0; }
+.toc li { margin: 0 0 4pt; }
+.toc a { color: var(--ink); }
+
+/* ---------------------------------------------------------------- tables */
+table.grid { border-collapse: collapse; width: 100%; margin: 4pt 0 10pt; font-size: 9.5pt; }
+table.grid th, table.grid td { border: 1px solid var(--grid); padding: 4pt 6pt; vertical-align: top; text-align: left; }
+table.grid thead th { background: var(--panel); font-weight: 700; }
+table.grid tr { break-inside: avoid; page-break-inside: avoid; }
+table.risks thead th { background: var(--accent); color: #fff; }
+table.risks td.sev { text-align: center; vertical-align: middle; font-weight: 700; font-size: 9pt; white-space: nowrap; }
+table.risks .icon { margin-right: 3pt; }
+.c-sev { width: 15%; } .c-ev { width: 15%; } .c-date { width: 16%; } .c-id { width: 8%; } .c-dates { width: 20%; }
+.risk-title { font-weight: 700; margin-bottom: 2pt; }
+td.refs { font-size: 8.5pt; }
+td.date { font-weight: 700; white-space: nowrap; }
+td.num { text-align: right; white-space: nowrap; }
+table.glance { border-collapse: collapse; width: 100%; margin-bottom: 4pt; }
+table.glance th, table.glance td { border: 1px solid var(--grid); padding: 4pt 7pt; text-align: left; vertical-align: top; }
+table.glance th { background: var(--panel); width: 28%; white-space: nowrap; }
+table.glance th .icon { margin-right: 5pt; }
+table.sources td { word-break: break-word; }
+.cite { font-size: 8.5pt; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- figures */
+figure.fig { margin: 8pt 0 12pt; text-align: center; break-inside: avoid; page-break-inside: avoid; }
+figure.fig img { max-width: 100%; max-height: 12.5cm; }
+figure.fig:not(.wide) img { max-width: 75%; }
+figcaption { text-align: left; font-size: 9pt; color: var(--ink-2); margin-top: 4pt; }
+figcaption strong { color: var(--ink); }
+.credit { font-size: 8pt; }
+
+/* ---------------------------------------------------------------- appendices */
+.finding { margin-top: 8pt; break-inside: avoid; }
+.finding-head strong { color: var(--accent); }
+.statement { margin-bottom: 2pt; }
+.quote { font-size: 9pt; margin-left: 14pt; margin-bottom: 3pt; }
+.factcheck, .review { margin-left: 14pt; }
+.provenance li { margin-bottom: 5pt; }
+
+/* ================================================================ print (PDF) */
+.running-subject { string-set: subject content(); display: none; }
+.running-status { string-set: status content(); display: none; }
+
+@media print {
+  @page {
+    size: __PAGE_SIZE__;
+    margin: 2.2cm 2.2cm 2.0cm;
+    @top-left { content: string(subject) "  ·  Preliminary due-diligence brief"; font-family: Carlito, Calibri, "Liberation Sans", sans-serif; font-size: 8.5pt; color: #666; }
+    @bottom-left { content: string(status) "  ·  AI-assisted, verify before reliance"; font-family: Carlito, Calibri, "Liberation Sans", sans-serif; font-size: 8.5pt; color: #666; }
+    @bottom-right { content: "Page " counter(page) " of " counter(pages); font-family: Carlito, Calibri, "Liberation Sans", sans-serif; font-size: 8.5pt; color: #666; }
+  }
+  @page :first { @top-left { content: none; } @bottom-left { content: none; } @bottom-right { content: none; } }
+  .running-subject, .running-status { display: block; height: 0; overflow: hidden; }
+  .cover { page-break-after: always; break-after: page; }
+  .toc { page-break-after: always; break-after: page; }
+  .toc a::after { content: leader(". ") target-counter(attr(href), page); color: var(--ink-2); }
+  .appendix { page-break-before: always; break-before: page; }
+  a.ext { color: var(--accent); }
+  thead { display: table-header-group; }
+  figure.fig { page-break-inside: avoid; }
+}
+
+/* ================================================================ screen (web review) */
+@media screen {
+  html { background: #eceef2; font-size: 15px; }
+  body { max-width: 860px; margin: 24px auto 80px; background: #fff; padding: 56px 64px;
+         box-shadow: 0 1px 3px rgba(0, 0, 0, .08), 0 8px 24px rgba(0, 0, 0, .06); border-radius: 4px; }
+  .cover { padding-top: 8px; border-bottom: 1px dashed var(--grid); padding-bottom: 28px; margin-bottom: 28px; }
+  .toc { border-bottom: 1px dashed var(--grid); padding-bottom: 20px; margin-bottom: 8px; }
+  .appendix { margin-top: 40px; }
+  [data-block] { border-radius: 3px; transition: background-color .15s; }
+  [data-block].db-hover { background: #f3f6fb; }
+  [data-block].db-focus { background: #fff6d6; }
+  mark.db-note { background: #ffe58f; color: inherit; padding: 0 1px; border-radius: 2px; cursor: pointer; }
+  mark.db-note.resolved { background: #d9f2dd; }
+  mark.db-note.active { outline: 2px solid #f2a600; }
+  [data-block].db-has-note { box-shadow: -4px 0 0 #f2a600; }
+  .finding.db-focus { background: #fff6d6; }
+}

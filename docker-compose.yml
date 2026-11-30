@@ -3,7 +3,8 @@
 #   ./scripts/compose-env.sh            # once: writes .env with your UID/GID and the docker socket group
 #   docker compose build                # builds backend + sandbox images
 #   docker compose run --rm backend check
-#   docker compose run --rm backend run "Due diligence on Hyflux Ltd"
+#   docker compose up backend           # web UI on http://localhost:8765
+#   docker compose run --rm backend run "Due diligence on Hyflux Ltd"   # CLI
 #
 # The backend drives the Docker daemon through the mounted socket to create one short-lived,
 # network-less sandbox container per research task (image: diligencebrief-sandbox).
@@ -19,7 +20,10 @@ services:
     command: ["python3", "-c", "print('sandbox image ready')"]
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      additional_contexts:
+        frontend: ./frontend
     image: diligencebrief-backend:latest
     depends_on:
       sandbox:
@@ -39,5 +43,8 @@ services:
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     group_add:
       - "${DOCKER_GID:-0}"
+    # Web UI / API. The server has no authentication: publish it on the host loopback only.
+    ports:
+      - "127.0.0.1:8765:8765"
     stdin_open: true
     tty: true

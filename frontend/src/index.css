@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+/* House style shared with the report (backend/src/diligence/report/style.py). */
+@theme {
+  --font-sans: "Inter", "Segoe UI", "Carlito", "Calibri", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+
+  --color-ink: #191919;
+  --color-ink-2: #5f6368;
+  --color-ink-3: #8a8f98;
+  --color-line: #e4e6ea;
+  --color-line-2: #eef0f3;
+  --color-canvas: #f6f7f9;
+  --color-panel: #ffffff;
+
+  --color-accent: #0e3d7e;
+  --color-accent-2: #1757ac;
+  --color-accent-soft: #eaf2fd;
+
+  --color-critical: #dc3c3d;
+  --color-serious: #f18a59;
+  --color-warning: #fbb315;
+  --color-good: #0aac23;
+  --color-critical-soft: #fdecec;
+  --color-serious-soft: #fef1ea;
+  --color-warning-soft: #fff7e0;
+  --color-good-soft: #e7f7ea;
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Resizable panel separators */
+[data-separator] {
+  width: 1px;
+  background: var(--color-line);
+  position: relative;
+  transition: background-color 0.15s;
+}
+[data-separator]::after {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+}
+[data-separator]:hover,
+[data-separator][data-separator-state="drag"],
+[data-separator][data-separator-active] {
+  background: var(--color-accent-2);
+}
+
+/* Thin scrollbars */
+.scroll-thin { scrollbar-width: thin; scrollbar-color: #c9cdd4 transparent; }
+
+/* Markdown in chat / cards */
+.prose-sm p { margin: 0 0 0.5em; }
+.prose-sm p:last-child { margin-bottom: 0; }
+.prose-sm ul, .prose-sm ol { margin: 0 0 0.5em; padding-left: 1.2em; }
+.prose-sm ul { list-style: disc; }
+.prose-sm ol { list-style: decimal; }
+.prose-sm code { font-family: var(--font-mono); font-size: 0.9em; background: var(--color-line-2); padding: 0 3px; border-radius: 3px; }
+.prose-sm h1, .prose-sm h2, .prose-sm h3 { font-weight: 600; margin: 0.6em 0 0.3em; }
+.prose-sm table { border-collapse: collapse; margin: 0.4em 0; }
+.prose-sm th, .prose-sm td { border: 1px solid var(--color-line); padding: 2px 6px; }
+.prose-sm a { color: var(--color-accent-2); }
+
+@keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.pulse-dot { animation: pulse-dot 1.4s ease-in-out infinite; }
+
+mark.src-hit { background: #ffe58f; padding: 0 1px; border-radius: 2px; }

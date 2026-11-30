@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 
 import pytest
+
+from .fakes import stream_from_response
 from agents import Agent, AgentOutputSchema
 from agents.items import ModelResponse
 from agents.models.interface import Model, ModelProvider
@@ -45,8 +47,8 @@ class LoopingModel(Model):
             out = [function_call("search_library", {"query": "x", "limit": 2}, call_id=f"c{self.n}")]
         return ModelResponse(output=out, usage=Usage(requests=1, total_tokens=10), response_id=None)
 
-    def stream_response(self, *a, **k):  # pragma: no cover
-        raise NotImplementedError
+    def stream_response(self, *a, **k):
+        return stream_from_response(self, *a, **k)
 
 
 class LoopingProvider(ModelProvider):
@@ -98,8 +100,8 @@ class RepairModel(Model):
         return ModelResponse(output=[assistant_message(text)], usage=Usage(requests=1, total_tokens=5),
                              response_id=None)
 
-    def stream_response(self, *a, **k):  # pragma: no cover
-        raise NotImplementedError
+    def stream_response(self, *a, **k):
+        return stream_from_response(self, *a, **k)
 
 
 async def test_prompt_json_repair_and_json_mode(services):
@@ -172,8 +174,8 @@ class SearchingModel(Model):
             out = [function_call("web_search", {"query": "acme T1", "news": False, "recent": ""}, call_id=f"s{self.n}")]
         return ModelResponse(output=out, usage=Usage(requests=1, total_tokens=10), response_id=None)
 
-    def stream_response(self, *a, **k):  # pragma: no cover
-        raise NotImplementedError
+    def stream_response(self, *a, **k):
+        return stream_from_response(self, *a, **k)
 
 
 @pytest.mark.parametrize("sandboxed", [False, True])

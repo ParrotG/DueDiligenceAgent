@@ -10,7 +10,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -174,6 +174,25 @@ CREATE TABLE IF NOT EXISTS reports (
     markdown    TEXT NOT NULL,
     status      TEXT NOT NULL,                 -- draft | accepted
     created_at  TEXT NOT NULL
+);
+
+-- Reviewer annotations on a report version (anchored to data-block ids of the report HTML).
+CREATE TABLE IF NOT EXISTS annotations (
+    case_id        TEXT NOT NULL REFERENCES cases(id),
+    id             TEXT NOT NULL,              -- N1, N2 ...
+    report_version INTEGER NOT NULL,
+    data           TEXT NOT NULL,              -- JSON AnnotationRecord
+    status         TEXT NOT NULL,              -- open | submitted | resolved | orphaned
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (case_id, id)
+);
+
+-- Conversation with the case assistant (AG-UI message history of the right-hand panel).
+CREATE TABLE IF NOT EXISTS chat_threads (
+    case_id     TEXT PRIMARY KEY REFERENCES cases(id),
+    messages    TEXT NOT NULL,                 -- JSON list of AG-UI messages
+    updated_at  TEXT NOT NULL
 );
 
 -- Human-in-the-loop checkpoints.

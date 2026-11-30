@@ -8,11 +8,13 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "cairosvg>=2.9.1",
+    "ag-ui-openai-agents>=0.2.0",
     "ddgs>=9.16.1",
     "docker>=7.2.0",
+    "fastapi>=0.165.0",
     "graphviz>=0.21",
     "httpx>=0.29.0",
+    "jinja2>=3.1.6",
     "matplotlib>=3.11.2",
     "openai-agents[litellm]>=0.26.0",
     "pillow>=13.0.0",
@@ -20,11 +22,13 @@ dependencies = [
     "pydantic-settings>=2.16.3",
     "pypdf>=7.2.0",
     "pypdfium2>=5.15.2",
-    "python-docx>=1.2.0",
     "python-dotenv>=1.2.4",
     "rich>=15.0.0",
+    "tomli-w>=1.2.0",
     "trafilatura>=2.4.0",
     "typer>=0.29.3",
+    "uvicorn[standard]>=0.55.0",
+    "weasyprint>=70.0",
 ]
 
 [project.scripts]

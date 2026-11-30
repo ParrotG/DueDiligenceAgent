@@ -178,7 +178,12 @@ Writing rules:
   control structure matters; evidence_screenshot for the single most important piece of
   evidence (cite its E#). Never plan a figure for data you do not have.
 If revision instructions and a previous report are given, revise accordingly and keep what
-the reviewer did not ask to change.
+the reviewer did not ask to change. Reviewer annotations are numbered (N#) and name the report
+block they refer to (e.g. "s2.p3" = section 2, paragraph 3; "exec" = executive summary; "risk.1"
+= first key risk) with the quoted text: address every annotation at that place, keep the wording
+of sections no annotation or instruction touches unchanged, and never drop citations [F#] that
+still support the text. A factual_error annotation means the statement must be corrected or
+removed unless the verified findings support it; then keep it and cite the finding.
 """
 
 ILLUSTRATOR = """\

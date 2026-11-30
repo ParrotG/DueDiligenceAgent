@@ -1,7 +1,7 @@
 """Lucide icon library (ISC licence, vendored: ``assets/lucide-*.json.gz``).
 
-Icons are stored as Lucide "icon nodes" plus search tags; :func:`svg` rebuilds the SVG and
-:func:`png` rasterises it (cairosvg) with a given colour for use in Word documents and charts.
+Icons are stored as Lucide "icon nodes" plus search tags; :func:`svg` rebuilds the SVG, which is
+inlined in the HTML report (rendered by browsers and WeasyPrint).
 """
 
 from __future__ import annotations
@@ -75,19 +75,6 @@ def svg(name: str, color: str = "#191919", stroke_width: float = 2, size: int = 
         f'fill="none" stroke="{color}" stroke-width="{stroke_width}" stroke-linecap="round" '
         f'stroke-linejoin="round">{"".join(parts)}</svg>'
     )
-
-
-@lru_cache(maxsize=512)
-def png(name: str, color: str = "#191919", px: int = 96, stroke_width: float = 2) -> bytes | None:
-    """Rasterise an icon to PNG bytes (None when the icon or cairo is unavailable)."""
-    if not exists(name):
-        return None
-    try:
-        import cairosvg
-    except (ImportError, OSError) as exc:  # libcairo missing
-        log.warning("icon rasterisation unavailable: %s", exc)
-        return None
-    return cairosvg.svg2png(bytestring=svg(name, color, stroke_width).encode(), output_width=px, output_height=px)
 
 
 def search(query: str, limit: int = 12) -> list[tuple[str, list[str]]]:

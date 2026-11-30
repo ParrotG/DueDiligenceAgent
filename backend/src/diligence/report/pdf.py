@@ -1,88 +1,47 @@
-"""PDF export (LibreOffice) and page previews (pypdfium2).
-
-Conversion strategy:
-1. UNO script (``scripts/lo_convert.py``) run with a Python that has ``uno``: updates the
-   table of contents (page numbers) and exports the PDF.
-2. Fallback: ``soffice --headless --convert-to pdf`` (contents list without page numbers).
-Each conversion uses a throw-away LibreOffice profile so parallel runs do not collide.
-"""
+"""PDF export (WeasyPrint, from the report HTML) and page previews (pypdfium2)."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 
-from ..config import ReportSettings
-
 log = logging.getLogger(__name__)
-SCRIPT = Path(__file__).parent / "scripts" / "lo_convert.py"
-_LOCK = asyncio.Lock()  # LibreOffice is heavy: one conversion at a time
+_LOCK = asyncio.Lock()  # WeasyPrint layout is CPU-heavy: one conversion at a time
 
 
 class PdfError(RuntimeError):
     pass
 
 
-def find_soffice(settings: ReportSettings) -> str | None:
-    if settings.soffice_path:
-        return settings.soffice_path if Path(settings.soffice_path).exists() else None
-    return shutil.which("soffice") or shutil.which("libreoffice")
-
-
-def find_uno_python(settings: ReportSettings) -> str | None:
-    candidates = [settings.uno_python] if settings.uno_python else ["/usr/bin/python3", "/usr/local/bin/python3"]
-    for py in candidates:
-        if py and Path(py).exists():
-            try:
-                subprocess.run([py, "-c", "import uno"], check=True, capture_output=True, timeout=20)
-                return py
-            except (subprocess.SubprocessError, OSError):
-                continue
-    return None
-
-
-def pdf_available(settings: ReportSettings) -> bool:
-    return settings.pdf_engine != "none" and find_soffice(settings) is not None
-
-
-async def _run(cmd: list[str], timeout: float) -> tuple[int, str]:
-    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+def pdf_available() -> tuple[bool, str]:
+    """(available, detail) - WeasyPrint needs the Pango system libraries."""
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise PdfError(f"LibreOffice timed out after {timeout:.0f}s")
-    return proc.returncode or 0, (out or b"").decode("utf-8", "replace")[-2000:]
+        import weasyprint
+
+        return True, f"WeasyPrint {weasyprint.__version__}"
+    except (ImportError, OSError) as exc:  # missing pango / cairo shared libraries
+        return False, f"WeasyPrint unavailable: {exc}"
 
 
-async def docx_to_pdf(docx: Path, pdf: Path, settings: ReportSettings) -> Path:
-    soffice = find_soffice(settings)
-    if settings.pdf_engine == "none" or soffice is None:
-        raise PdfError("LibreOffice (soffice) is not installed")
-    pdf.parent.mkdir(parents=True, exist_ok=True)
+def _html_to_pdf(html_path: Path, pdf_path: Path) -> Path:
+    import weasyprint
+
+    doc = weasyprint.HTML(filename=str(html_path), base_url=str(html_path.parent) + "/")
+    doc.write_pdf(str(pdf_path), presentational_hints=True, pdf_tags=True)
+    return pdf_path
+
+
+async def html_to_pdf(html_path: Path, pdf_path: Path) -> Path:
+    ok, detail = pdf_available()
+    if not ok:
+        raise PdfError(detail)
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
     async with _LOCK:
-        with tempfile.TemporaryDirectory(prefix="lo-profile-") as profile:
-            py = await asyncio.to_thread(find_uno_python, settings)
-            if py:
-                code, out = await _run([py, str(SCRIPT), soffice, str(docx), str(pdf), profile],
-                                       settings.convert_timeout_s)
-                if code == 0 and pdf.is_file():
-                    return pdf
-                log.warning("UNO conversion failed (%s): %s; falling back to --convert-to", code, out[-300:])
-            with tempfile.TemporaryDirectory(prefix="lo-out-") as outdir:
-                code, out = await _run(
-                    [soffice, "--headless", "--norestore", f"-env:UserInstallation=file://{profile}",
-                     "--convert-to", "pdf", "--outdir", outdir, str(docx)], settings.convert_timeout_s)
-                produced = Path(outdir) / (docx.stem + ".pdf")
-                if code != 0 or not produced.is_file():
-                    raise PdfError(f"LibreOffice conversion failed ({code}): {out[-500:]}")
-                shutil.move(str(produced), pdf)
-    return pdf
+        try:
+            return await asyncio.to_thread(_html_to_pdf, html_path, pdf_path)
+        except Exception as exc:  # noqa: BLE001 - surface any layout/IO failure as PdfError
+            raise PdfError(f"WeasyPrint failed: {type(exc).__name__}: {exc}") from exc
 
 
 def render_pages(pdf: Path, out_dir: Path, pages: list[int] | None = None, scale: float = 1.4) -> list[Path]:

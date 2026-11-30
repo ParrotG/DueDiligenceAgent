@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+
+from .fakes import stream_from_response
 from agents import RunConfig, Runner
 from agents.items import ModelResponse
 from agents.models.interface import Model, ModelProvider
@@ -42,8 +44,8 @@ class ScriptModel(Model):
             out = [assistant_message("done")]
         return ModelResponse(output=out, usage=Usage(), response_id=None)
 
-    def stream_response(self, *a, **k):  # pragma: no cover
-        raise NotImplementedError
+    def stream_response(self, *a, **k):
+        return stream_from_response(self, *a, **k)
 
 
 class ScriptProvider(ModelProvider):

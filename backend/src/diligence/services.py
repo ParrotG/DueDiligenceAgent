@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings, get_settings
+from .live import LiveHub
 from .llm import configure_llm, model_provider_for
 from .observability import EventBus, SqliteTraceProcessor
 from .sandbox import SandboxProvider
@@ -35,6 +36,8 @@ class Services:
     model_provider: Any = field(default=None)
     # Image understanding service (None = disabled / not configured).
     vision: Any = field(default=None)
+    # Live AG-UI event hub for web clients (workflow + agent streams).
+    live: LiveHub = field(default_factory=LiveHub)
 
     @property
     def sessions_db(self) -> Path:
@@ -55,11 +58,30 @@ class Services:
             events=EventBus(store),
             sandbox=SandboxProvider(settings.sandbox),
         )
+        services.events.subscribe(services.live.on_case_event)
         if with_llm:
             configure_llm(settings, trace_processors=[SqliteTraceProcessor(store)])
             services.model_provider = model_provider_for(settings)
             services.vision = build_vision(settings, store)
         return services
+
+    async def reconfigure(self, settings: Settings) -> None:
+        """Apply new settings (web UI) without restarting: rebuild the settings-bound components.
+
+        The database, event bus and live hub are kept; the storage location cannot change at runtime.
+        """
+        settings.storage = self.settings.storage
+        old_fetcher = self.fetcher
+        self.settings = settings
+        self.library.settings = settings
+        self.searcher = WebSearcher(settings.search)
+        self.fetcher = Fetcher(settings.fetch, settings.cache_dir / "fetch")
+        self.sandbox = SandboxProvider(settings.sandbox)
+        if self.vision is not None or self.model_provider is not None:
+            configure_llm(settings, trace_processors=[SqliteTraceProcessor(self.store)])
+            self.model_provider = model_provider_for(settings)
+            self.vision = build_vision(settings, self.store)
+        await old_fetcher.aclose()
 
     async def aclose(self) -> None:
         await self.fetcher.aclose()

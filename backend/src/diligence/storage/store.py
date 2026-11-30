@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from ..schemas import (
+    AnnotationRecord,
     AssetRecord,
     DatapointRecord,
     EvidenceRecord,
@@ -445,6 +446,78 @@ class CaseStore:
         self.db.execute(
             "UPDATE reports SET status='accepted' WHERE case_id=? AND version=?", (case_id, version)
         )
+
+    # ------------------------------------------------------------ annotations
+    def save_annotation(self, rec: AnnotationRecord) -> AnnotationRecord:
+        now = utcnow()
+        rec.created_at = rec.created_at or now
+        rec.updated_at = now
+        self.db.execute(
+            """INSERT INTO annotations(case_id, id, report_version, data, status, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(case_id, id) DO UPDATE SET data=excluded.data, status=excluded.status,
+                   report_version=excluded.report_version, updated_at=excluded.updated_at""",
+            (rec.case_id, rec.id, rec.report_version, rec.model_dump_json(), rec.status, rec.created_at, now),
+        )
+        return rec
+
+    def get_annotation(self, case_id: str, annotation_id: str) -> AnnotationRecord | None:
+        row = self.db.query_one("SELECT data FROM annotations WHERE case_id=? AND id=?", (case_id, annotation_id))
+        return AnnotationRecord.model_validate_json(row["data"]) if row else None
+
+    def list_annotations(self, case_id: str, *, report_version: int | None = None,
+                         statuses: Iterable[str] | None = None) -> list[AnnotationRecord]:
+        sql, params = "SELECT data FROM annotations WHERE case_id=?", [case_id]
+        if report_version is not None:
+            sql += " AND report_version=?"
+            params.append(report_version)
+        if statuses:
+            statuses = list(statuses)
+            sql += f" AND status IN ({','.join('?' * len(statuses))})"
+            params.extend(statuses)
+        rows = self.db.query(sql + " ORDER BY created_at, id", tuple(params))
+        return [AnnotationRecord.model_validate_json(r["data"]) for r in rows]
+
+    def delete_annotation(self, case_id: str, annotation_id: str) -> bool:
+        cur = self.db.execute("DELETE FROM annotations WHERE case_id=? AND id=?", (case_id, annotation_id))
+        return cur.rowcount > 0
+
+    # ------------------------------------------------------------------- chat
+    def get_chat(self, case_id: str) -> list[dict[str, Any]]:
+        row = self.db.query_one("SELECT messages FROM chat_threads WHERE case_id=?", (case_id,))
+        return json.loads(row["messages"]) if row else []
+
+    def save_chat(self, case_id: str, messages: list[dict[str, Any]]) -> None:
+        self.db.execute(
+            """INSERT INTO chat_threads(case_id, messages, updated_at) VALUES (?,?,?)
+               ON CONFLICT(case_id) DO UPDATE SET messages=excluded.messages, updated_at=excluded.updated_at""",
+            (case_id, json.dumps(messages, ensure_ascii=False, default=str), utcnow()),
+        )
+
+    # ------------------------------------------------------------------ cases (admin)
+    def delete_case(self, case_id: str) -> None:
+        tables = ("briefs", "plans", "tasks", "sources", "evidence", "findings", "datapoints", "figures", "assets",
+                  "reports", "annotations", "chat_threads", "interrupts", "events", "llm_runs")
+        with self.db.transaction() as conn:
+            for t in tables:
+                conn.execute(f"DELETE FROM {t} WHERE case_id=?", (case_id,))
+            conn.execute("DELETE FROM spans WHERE case_id=?", (case_id,))
+            conn.execute("DELETE FROM cases WHERE id=?", (case_id,))
+
+    def list_reports(self, case_id: str) -> list[dict[str, Any]]:
+        rows = self.db.query(
+            "SELECT version, status, created_at, data FROM reports WHERE case_id=? ORDER BY version", (case_id,))
+        out = []
+        for r in rows:
+            data = json.loads(r["data"])
+            out.append({"version": r["version"], "status": r["status"], "created_at": r["created_at"],
+                        "title": data.get("title", ""), "overall_risk": data.get("overall_risk", "")})
+        return out
+
+    def list_interrupts(self, case_id: str) -> list[dict[str, Any]]:
+        rows = self.db.query("SELECT id, kind, status, response, created_at, resolved_at FROM interrupts "
+                             "WHERE case_id=? ORDER BY id", (case_id,))
+        return [{**dict(r), "response": json.loads(r["response"]) if r["response"] else None} for r in rows]
 
     # ------------------------------------------------------------- interrupts
     def open_interrupt(self, case_id: str, kind: str, payload: dict[str, Any]) -> int:

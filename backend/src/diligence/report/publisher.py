@@ -1,4 +1,4 @@
-"""Publishing: Markdown + Word + PDF for one report version, plus optional visual layout QA."""
+"""Publishing: Markdown + HTML + PDF (WeasyPrint) for one report version, plus optional visual layout QA."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import logging
 from ..render import render_report
 from ..vision import VisionError, parse_verdict
 from .bundle import load_bundle
-from .docx_builder import build_docx
-from .pdf import PdfError, docx_to_pdf, page_count, render_pages
+from .html_builder import build_html
+from .pdf import PdfError, html_to_pdf, page_count, render_pages
 
 log = logging.getLogger(__name__)
 
@@ -39,17 +39,16 @@ async def publish(services, case_id: str, version: int, *, emit=None, layout_rev
     result["markdown"] = markdown
     formats = settings.report.formats
 
-    docx_path = None
-    if "docx" in formats or "pdf" in formats:
-        docx_path = reports / f"report_v{version}.docx"
-        await asyncio.to_thread(build_docx, bundle, docx_path)
-        result["files"]["docx"] = str(docx_path)
-        emit("published", f"Word report written: {docx_path.name}")
+    # The HTML page is always written: it is the web review view and the PDF source.
+    html_path = reports / f"report_v{version}.html"
+    await asyncio.to_thread(build_html, bundle, html_path, page_size=settings.report.page_size)
+    result["files"]["html"] = str(html_path)
+    emit("published", f"HTML report written: {html_path.name}")
 
-    if "pdf" in formats and docx_path is not None:
+    if "pdf" in formats:
         pdf_path = reports / f"report_v{version}.pdf"
         try:
-            await docx_to_pdf(docx_path, pdf_path, settings.report)
+            await html_to_pdf(html_path, pdf_path)
             result["files"]["pdf"] = str(pdf_path)
             result["pages"] = await asyncio.to_thread(page_count, pdf_path)
             emit("published", f"PDF written: {pdf_path.name} ({result['pages']} pages)")
@@ -58,9 +57,6 @@ async def publish(services, case_id: str, version: int, *, emit=None, layout_rev
         except PdfError as exc:
             result["warnings"].append(f"PDF not produced: {exc}")
             emit("warning", f"PDF not produced: {exc}")
-        if "docx" not in formats:
-            docx_path.unlink(missing_ok=True)
-            result["files"].pop("docx", None)
 
     meta = store.get_meta(case_id)
     files = dict(meta.get("report_files") or {})

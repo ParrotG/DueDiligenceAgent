@@ -351,3 +351,30 @@ class FindingRecord(BaseModel):
     evidence_ids: list[str]
     status: str
     verifier_note: str = ""
+
+
+AnnotationKind = Literal["factual_error", "wording", "missing", "remove", "figure", "question", "other"]
+
+
+class AnnotationRecord(BaseModel):
+    """A reviewer comment anchored to a block of the report (N#).
+
+    The anchor follows the W3C Web Annotation model: ``block`` is the ``data-block`` id of the
+    report HTML (``s2.p3``, ``risk.1``, ``fig.G4`` ...) and ``quote``/``prefix``/``suffix`` form
+    a TextQuoteSelector used to re-anchor the comment on later versions.
+    """
+
+    id: str
+    case_id: str
+    report_version: int
+    block: str
+    section: str = ""              # heading of the section the block belongs to
+    quote: str = ""                # selected text ("" = whole block)
+    prefix: str = ""
+    suffix: str = ""
+    kind: AnnotationKind = "other"
+    comment: str
+    status: Literal["open", "submitted", "resolved", "orphaned"] = "open"
+    submitted_in: int | None = None    # report version whose revision request carried it
+    created_at: str = ""
+    updated_at: str = ""

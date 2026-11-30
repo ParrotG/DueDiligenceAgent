@@ -2,6 +2,8 @@
 
 Responsibilities:
 * attach tool-call event hooks (live progress + audit log);
+* stream every run to the live hub as AG-UI events (official ``ag_ui_openai_agents``
+  translator), wrapped in ``SUBAGENT_STARTED`` / ``SUBAGENT_FINISHED`` for the web monitor;
 * record token usage per run and per case (``llm_runs`` / ``cases.total_tokens``);
 * enforce the per-case token budget before starting new work;
 * graceful degradation: when an agent hits ``max_turns`` it gets one extra,
@@ -15,7 +17,17 @@ import dataclasses
 import json
 import re
 import time
+import uuid
 from typing import Any
+
+from ag_ui.core import (
+    EventType,
+    RunAgentInput,
+    SubagentErrorEvent,
+    SubagentFinishedEvent,
+    SubagentStartedEvent,
+)
+from ag_ui_openai_agents import AGUITranslator
 
 from agents import Agent, RunConfig, RunContextWrapper, RunHooks, Runner, Tool
 from pydantic import BaseModel, ValidationError
@@ -56,6 +68,35 @@ class ToolEventHooks(RunHooks[AgentContext]):
 
 
 _HOOKS = ToolEventHooks()
+_TRANSLATOR = AGUITranslator()
+# Lifecycle/snapshot events of the inner run: the outer workflow run owns those.
+_INNER_SKIP = {EventType.RUN_STARTED, EventType.RUN_FINISHED, EventType.RUN_ERROR,
+               EventType.MESSAGES_SNAPSHOT, EventType.STATE_SNAPSHOT}
+
+
+async def _stream(ctx: AgentContext, subagent_id: str, agent: Agent, input: Any, **kwargs: Any):
+    """``Runner.run_streamed`` + forward the translated AG-UI events to the live hub."""
+    result = Runner.run_streamed(agent, input, context=ctx, **kwargs)
+    hub = getattr(ctx.services, "live", None)
+    if hub is None or not ctx.case_id:
+        async for _ in result.stream_events():
+            pass
+        return result
+    run_input = RunAgentInput(thread_id=ctx.case_id, run_id=subagent_id, messages=[], tools=[], context=[],
+                              state=None, forwarded_props=None)
+    async for ev in _TRANSLATOR.to_agui(result, run_input, emit_messages_snapshot=False, emit_run_error=False):
+        if ev.type in _INNER_SKIP:
+            continue
+        if "subagent_run_id" in type(ev).model_fields:
+            ev.subagent_run_id = subagent_id
+        hub.publish(ctx.case_id, ev)
+    return result
+
+
+def _publish(ctx: AgentContext, ev: Any) -> None:
+    hub = getattr(ctx.services, "live", None)
+    if hub is not None and ctx.case_id:
+        hub.publish(ctx.case_id, ev)
 
 
 def _usage_numbers(wrapper: RunContextWrapper | None) -> tuple[int, int, int, int]:
@@ -150,14 +191,38 @@ async def run_agent(
         _record(ctx, model_name, result.context_wrapper, t1, ok=True, error="salvage_after_max_turns")
         return RunErrorHandlerResult(final_output=result.final_output, include_in_history=False)
 
+    subagent_id = f"{ctx.agent_label}-{uuid.uuid4().hex[:8]}"
+    _publish(ctx, SubagentStartedEvent(
+        subagent_run_id=subagent_id, name=ctx.agent_label, description=ctx.stage,
+        metadata={"role": ctx.role, "task_id": ctx.task_id, "stage": ctx.stage, "model": model_name},
+    ))
+    try:
+        output = await _attempts(ctx, subagent_id, agent, input, max_turns=max_turns, run_config=run_config,
+                                 on_max_turns=on_max_turns, session=session, output_model=output_model,
+                                 model_name=model_name)
+    except BaseException as exc:
+        _publish(ctx, SubagentErrorEvent(subagent_run_id=subagent_id, message=f"{type(exc).__name__}: {exc}"[:500]))
+        raise
+    _publish(ctx, SubagentFinishedEvent(subagent_run_id=subagent_id, result=_summary(output)))
+    return output
+
+
+def _summary(output: Any) -> str:
+    if isinstance(output, BaseModel):
+        text = output.model_dump_json()
+    else:
+        text = str(output or "")
+    return text[:400] + ("…" if len(text) > 400 else "")
+
+
+async def _attempts(ctx, subagent_id, agent, input, *, max_turns, run_config, on_max_turns, session,
+                    output_model, model_name) -> Any:
     last_error: Exception | None = None
     for attempt in range(2):
         t0 = time.monotonic()
         try:
-            result = await Runner.run(
-                agent,
-                input,
-                context=ctx,
+            result = await _stream(
+                ctx, subagent_id, agent, input,
                 max_turns=max_turns,
                 hooks=_HOOKS,
                 run_config=run_config,
@@ -165,7 +230,8 @@ async def run_agent(
                 session=session,
             )
         except ModelBehaviorError as exc:
-            _record(ctx, model_name, exc.run_data.context_wrapper if exc.run_data else None, t0, False, str(exc)[:500])
+            run_data = getattr(exc, "run_data", None)
+            _record(ctx, model_name, run_data.context_wrapper if run_data else None, t0, False, str(exc)[:500])
             ctx.emit("warning", f"{ctx.agent_label} produced invalid output (attempt {attempt + 1}): {exc}")
             last_error = exc
             continue

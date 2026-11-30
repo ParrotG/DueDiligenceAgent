@@ -76,7 +76,9 @@ async def search_commons(services, query: str, limit: int = 8) -> list[ImageCand
     settings = services.settings.report
     params = {
         "action": "query", "format": "json", "formatversion": "2", "generator": "search",
-        "gsrsearch": f"{query} filetype:bitmap|drawing", "gsrnamespace": "6", "gsrlimit": str(min(limit * 2, 30)),
+        # No `filetype:` filter: CirrusSearch drops many logo/SVG hits with it. Documents and media are
+        # filtered by MIME type below instead, so fetch a wider page.
+        "gsrsearch": query, "gsrnamespace": "6", "gsrlimit": str(min(limit * 4, 50)),
         "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": "1280",
     }
     data = await services.fetcher.get_json(COMMONS_API, params)

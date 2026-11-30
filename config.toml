@@ -41,6 +41,7 @@ critic = ""
 verifier = ""
 synthesizer = ""
 illustrator = ""
+copilot = ""
 
 [llm.role_reasoning_effort]
 # Per-role reasoning effort; "" = use llm.reasoning_effort. Typical trade-off: cheap/fast for
@@ -53,6 +54,7 @@ critic = ""
 verifier = ""
 synthesizer = ""
 illustrator = ""
+copilot = ""
 
 [llm.extra_body]
 # Provider-specific fields merged into every request body (empty = none). Use this for
@@ -169,7 +171,8 @@ exec_timeout_s = 120
 
 [report]
 # Output documents for every report version (data/cases/<id>/reports/report_v<N>.*).
-formats = ["md", "docx", "pdf"]
+# The HTML page is always written (web review view and PDF source); "pdf" renders it with WeasyPrint.
+formats = ["md", "html", "pdf"]
 # Run the illustrator agent (visual review, extra charts, screenshots, reference images).
 # false = standard figures rendered from verified data only.
 illustrate = true
@@ -184,11 +187,14 @@ reference_images = 1
 allowed_image_licenses = ["cc0", "public domain", "pd", "cc by", "cc by-sa"]
 allow_people_images = false
 figure_dpi = 200
-# PDF export via LibreOffice: "auto" uses it when installed, "none" disables PDF.
-pdf_engine = "auto"
-soffice_path = ""     # "" = search PATH
-uno_python = ""       # python with the `uno` module for updating the contents page ("" = auto)
-convert_timeout_s = 180
+page_size = "A4"      # A4 | Letter
 # PDF pages checked by the vision model after publishing (0 = off).
 layout_review_pages = 2
 organisation = "DiligenceBrief"
+
+[api]
+# Local web UI / API server (`diligence serve`). Single user; keep it bound to localhost.
+host = "127.0.0.1"
+port = 8765
+copilot_max_turns = 12    # tool turns of the assistant in the right-hand panel
+web_dist = ""             # built frontend ("" = auto: <root>/frontend/dist)

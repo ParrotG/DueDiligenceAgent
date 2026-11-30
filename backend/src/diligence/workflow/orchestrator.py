@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from ..render import render_brief, render_plan, render_report
 from ..report.publisher import publish
@@ -37,10 +37,11 @@ from ..roles.runner import BudgetExceeded
 from ..roles.synthesizer import run_synthesis
 from ..roles.verifier import run_verification
 from ..roles.worker import run_task
-from ..schemas import IntakeDecision
+from ..schemas import AnnotationRecord, IntakeDecision, ResearchBrief, ResearchTask
 from ..storage.store import CaseStatus as S
 
 STAGES = ("brief", "plan", "research", "verify", "report")
+_WAITING = (S.AWAIT_BRIEF, S.AWAIT_PLAN, S.AWAIT_REVIEW)
 _PAUSE_AT = {"brief": S.PLANNING, "plan": S.RESEARCHING, "research": S.VERIFYING, "verify": S.SYNTHESIZING}
 
 
@@ -75,7 +76,8 @@ ACTIONS = {
 
 
 class Orchestrator:
-    def __init__(self, services, *, auto: bool = False, stop_after: str | None = None):
+    def __init__(self, services, *, auto: bool = False, stop_after: str | None = None,
+                 pause_check: Callable[[], bool] | None = None):
         if stop_after and stop_after not in STAGES:
             raise ValueError(f"stop_after must be one of {STAGES}")
         self.services = services
@@ -83,6 +85,8 @@ class Orchestrator:
         self.wf = services.settings.workflow
         self.auto = auto
         self.stop_after = stop_after
+        # Polled between stages: True = stop at the next stage boundary (web "pause" button).
+        self.pause_check = pause_check or (lambda: False)
 
     # ------------------------------------------------------------------ start
     async def start(self, request: str) -> str:
@@ -106,6 +110,9 @@ class Orchestrator:
             status = case["status"]
             if self.stop_after and _PAUSE_AT.get(self.stop_after) == status:
                 return Outcome(case_id, status, paused=True, message=f"paused after stage '{self.stop_after}'")
+            if response is None and status not in _WAITING and status != S.DONE and self.pause_check():
+                self._emit(case_id, "run", f"paused before stage '{status}'", data={"paused": True})
+                return Outcome(case_id, status, paused=True, message=f"paused before stage '{status}'")
 
             if status in (S.NEW, S.BRIEFING):
                 if (out := await self._brief(case_id)) is not None:
@@ -177,6 +184,11 @@ class Orchestrator:
         text = (response.get("notes") or response.get("feedback") or "").strip()
         version, _, _, _ = self.store.latest_brief(case_id)
         if action == "confirm":
+            if response.get("brief"):  # reviewer edited the brief directly: store it as a new version
+                edited = ResearchBrief.model_validate(response["brief"])
+                version = self.store.save_brief(case_id, edited, user_notes="edited by reviewer")
+                self.store.set_title(case_id, edited.subject_name)
+                self._emit(case_id, "human", f"brief edited by reviewer (v{version})", stage="briefing")
             self.store.confirm_brief(case_id, version, text)
             self.store.update_meta(case_id, user_notes=text or None)
             self._resolve(case_id, response)
@@ -215,6 +227,15 @@ class Orchestrator:
         version, plan, _ = self.store.latest_plan(case_id)
         if action == "approve":
             drop = set(response.get("drop_tasks") or [])
+            if response.get("tasks") is not None:  # reviewer edited / added tasks
+                edited = [ResearchTask.model_validate(t) for t in response["tasks"]]
+                ids = [t.id for t in edited]
+                if len(set(ids)) != len(ids) or not all(ids):
+                    raise ValueError("edited tasks need unique, non-empty ids")
+                plan = plan.model_copy(update={"tasks": edited})
+                version = self.store.save_plan(case_id, plan)
+                self._emit(case_id, "human", f"plan edited by reviewer (v{version}, {len(edited)} tasks)",
+                           stage="planning")
             tasks = [t for t in plan.tasks if t.id not in drop]
             self.store.approve_plan(case_id, version)
             self.store.reset_research(case_id)
@@ -321,6 +342,9 @@ class Orchestrator:
         action = response.get("action")
         text = (response.get("feedback") or response.get("instructions") or "").strip()
         version = self.store.latest_report(case_id)[0]
+        notes = self._annotations_for(case_id, version, response) if action in ("revise", "figures") else []
+        if notes:
+            text = "\n\n".join(x for x in (text, self._annotation_brief(notes)) if x)
         if action == "accept":
             already_final = self.store.latest_report(case_id)[3] == "accepted"
             self.store.accept_report(case_id, version)
@@ -333,13 +357,17 @@ class Orchestrator:
             if not text:
                 raise ValueError("revise requires instructions")
             self.store.update_meta(case_id, revision_instructions=text)
+            self._submit_annotations(notes, version)
             self._resolve(case_id, response)
             self.store.set_status(case_id, S.SYNTHESIZING)
-            self._emit(case_id, "human", "report revision requested", stage="review", data={"instructions": text})
+            self._emit(case_id, "human", "report revision requested"
+                       + (f" ({len(notes)} annotation(s))" if notes else ""), stage="review",
+                       data={"instructions": text, "annotations": [n.id for n in notes]})
         elif action == "figures":
             if not text:
                 raise ValueError("figures requires feedback")
             self.store.update_meta(case_id, figure_feedback=text)
+            self._submit_annotations(notes, version)
             self._resolve(case_id, response)
             self.store.set_status(case_id, S.ILLUSTRATING)
             self._emit(case_id, "human", "figure revision requested", stage="review", data={"feedback": text})
@@ -366,6 +394,34 @@ class Orchestrator:
             self._emit(case_id, "human", "returning to research brief", stage="review", data={"feedback": text})
         else:
             raise ValueError(f"unknown review action {action!r}; expected one of {ACTIONS['review_report']}")
+
+    # ---------------------------------------------------------------- annotations
+    def _annotations_for(self, case_id: str, version: int, response: dict[str, Any]) -> list[AnnotationRecord]:
+        """Annotations carried by a revise/figures response (explicit ids, else all open ones)."""
+        ids = response.get("annotation_ids")
+        notes = self.store.list_annotations(case_id, report_version=version, statuses=["open"])
+        if ids is not None:
+            wanted = set(ids)
+            notes = [n for n in notes if n.id in wanted]
+        if response.get("action") == "figures":
+            notes = [n for n in notes if n.kind == "figure" or n.block.startswith("fig.")]
+        elif ids is None:
+            notes = [n for n in notes if n.kind != "question"]
+        return notes
+
+    @staticmethod
+    def _annotation_brief(notes: list[AnnotationRecord]) -> str:
+        lines = ["Reviewer annotations:"]
+        for n in notes:
+            where = n.block + (f" (section '{n.section}')" if n.section else "")
+            quote = f' on "{n.quote[:300]}"' if n.quote else ""
+            lines.append(f"- [{n.id}] {n.kind.replace('_', ' ')} at {where}{quote}: {n.comment.strip()}")
+        return "\n".join(lines)
+
+    def _submit_annotations(self, notes: list[AnnotationRecord], version: int) -> None:
+        for n in notes:
+            n.status, n.submitted_in = "submitted", version
+            self.store.save_annotation(n)
 
     # ---------------------------------------------------------------- helpers
     def _interrupt(self, case_id: str, kind: str, payload: dict[str, Any]) -> Outcome:

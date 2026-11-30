@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import io
 import json
 import zipfile
@@ -13,7 +16,7 @@ from diligence.config import Settings
 from diligence.report import charts, icons
 from diligence.report import figures as F
 from diligence.report import images as I
-from diligence.report.pdf import docx_to_pdf, page_count, pdf_available
+from diligence.report.pdf import page_count, pdf_available
 from diligence.roles.context import AgentContext
 from diligence.roles.report_tools import inspect_figure
 from diligence.roles.tools import numbers_in, record_datapoint, value_in_quote
@@ -112,7 +115,7 @@ async def test_metric_figure_rejects_mixed_units(services):
 # ----------------------------------------------------------------------------- icons & images
 def test_icons():
     assert len(icons.names()) > 1000 and icons.exists("scale")
-    assert icons.png("scale", "#dc3c3d", 48)[:4] == b"\x89PNG"
+    assert icons.svg("scale", "#dc3c3d").startswith("<svg")
     assert icons.search("court law")[0][0] in ("gavel", "scale")
     assert icons.resolve("not-an-icon", "Legal & regulatory") == "scale"
     assert icons.resolve("gavel", "anything") == "gavel"
@@ -198,7 +201,7 @@ async def test_inspect_figure_modes(services):
 
 
 # ----------------------------------------------------------------------------- workflow & documents
-async def test_workflow_produces_figures_and_docx(services):
+async def test_workflow_produces_figures_and_html(services):
     services.vision = VisionService(services.settings, FakeVisionBackend(), mode="tool", store=services.store)
     case_id = await run_case(services)
     store = services.store
@@ -216,19 +219,20 @@ async def test_workflow_produces_figures_and_docx(services):
     reports = services.settings.case_dir(case_id) / "reports"
     md = (reports / f"report_v{version}.md").read_text()
     assert "![Timeline of events](../figures/" in md and "*Figure 1." in md
-    docx = reports / f"report_v{version}.docx"
-    with zipfile.ZipFile(docx) as z:
-        xml = z.read("word/document.xml").decode()
-        media = [n for n in z.namelist() if n.startswith("word/media/")]
-    assert "Executive summary" in xml and "Appendix A – Evidence index" in xml and "Appendix D" in xml
-    assert 'w:anchor="F1"' in xml and 'w:name="F1"' in xml          # citation links + bookmarks
-    assert 'descr="Timeline of events"' in xml                        # alt text
-    with zipfile.ZipFile(docx) as z:
-        footers = "".join(z.read(n).decode() for n in z.namelist() if n.startswith("word/footer"))
-    assert "Reviewed" in footers  # auto mode accepts before publishing: final documents
-    assert len(media) >= 5  # figures + icons
+    html = (reports / f"report_v{version}.html").read_text()
+    assert "Executive summary" in html and "Appendix A – Evidence index" in html and "Appendix D" in html
+    assert 'href="#F1"' in html and 'id="F1"' in html                 # citation links + anchors
+    assert 'alt="Timeline of events"' in html                         # alt text
+    assert 'data-block="exec.p1"' in html and 'data-block="fig.' in html  # annotation anchors
+    assert f'src="../figures/v{version}/' in html
+    assert "Reviewed" in html  # auto mode accepts before publishing: final documents
+    assert html.count("<svg") >= 5  # inline icons
     files = store.get_meta(case_id)["report_files"][str(version)]
-    assert set(files) == {"md", "docx"}
+    assert set(files) == {"md", "html"}
+
+    from diligence.report.html_builder import block_texts
+    blocks = block_texts(html)
+    assert blocks["exec.p1"] and any(k.startswith("s1.p") for k in blocks)
 
 
 async def test_illustrator_failure_falls_back_to_standard(services, monkeypatch):
@@ -255,7 +259,7 @@ async def test_review_figures_action(services):
         resp = {"action": "confirm", "notes": ""} if out.interrupt.kind == "confirm_brief" else {"action": "approve"}
         out = await orch.advance(case_id, resp)
     payload = out.interrupt.payload
-    assert "figures" in out.interrupt.actions and payload["figures"] and "docx" in payload["files"]
+    assert "figures" in out.interrupt.actions and payload["figures"] and "html" in payload["files"]
     out = await orch.advance(case_id, {"action": "figures", "feedback": "Drop the heatmap"})
     assert out.interrupt.kind == "review_report"
     assert any(e["message"].startswith("illustrating report v1 (figure revision)")
@@ -264,13 +268,23 @@ async def test_review_figures_action(services):
     assert out.status == "done" and services.store.latest_report(case_id)[3] == "accepted"
 
 
-@pytest.mark.skipif(not pdf_available(Settings().report), reason="LibreOffice not installed")
+@pytest.mark.skipif(not pdf_available()[0], reason="WeasyPrint system libraries not installed")
 async def test_pdf_export(services):
+    services.settings.report.formats = ["md", "html", "pdf"]
     case_id = await run_case(services)
     version = services.store.latest_report(case_id)[0]
-    docx = services.settings.case_dir(case_id) / "reports" / f"report_v{version}.docx"
-    pdf = await docx_to_pdf(docx, docx.with_suffix(".pdf"), services.settings.report)
+    pdf = Path(services.store.get_meta(case_id)["report_files"][str(version)]["pdf"])
     assert pdf.read_bytes()[:5] == b"%PDF-" and page_count(pdf) >= 4
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(str(pdf))
+    try:
+        toc = doc[1].get_textpage().get_text_range()
+        last = doc[len(doc) - 1].get_textpage().get_text_range()
+    finally:
+        doc.close()
+    assert "Contents" in toc and re.search(r"Executive summary[ .]*\d", toc)  # TOC page numbers
+    assert f"of {page_count(pdf)}" in last                                     # running footer
 
 
 async def test_evidence_card_fallback(services):

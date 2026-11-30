@@ -125,20 +125,39 @@ def check(skip_llm: bool = typer.Option(False, help="Skip the LLM call."),
             console.print(f"Fetch: [green]{doc.method} HTTP {doc.status}[/] '{doc.title}' {len(doc.text)} chars")
             console.print(f"Sandbox backend: {s.sandbox.backend}")
             from .report import charts, icons
-            from .report.pdf import find_soffice, find_uno_python
+            from .report.pdf import pdf_available
 
-            soffice = find_soffice(s.report)
-            uno = find_uno_python(s.report) if soffice else None
+            pdf_ok, pdf_detail = pdf_available()
             console.print(
                 "Report tools: "
                 + f"graphviz={'[green]yes[/]' if charts.graphviz_available() else '[yellow]no (structure charts skipped)[/]'} "
-                + f"libreoffice={'[green]' + soffice + '[/]' if soffice else '[yellow]no (PDF skipped)[/]'} "
-                + f"uno={'[green]yes[/]' if uno else 'no (contents without page numbers)'} "
-                + f"icons={'[green]yes[/]' if icons.png('scale') else '[yellow]no[/]'}")
+                + (f"pdf=[green]{pdf_detail}[/] " if pdf_ok else f"pdf=[yellow]no ({pdf_detail[:80]})[/] ")
+                + f"icons={'[green]yes[/]' if icons.exists('scale') else '[yellow]no[/]'}")
         finally:
             await services.aclose()
 
     asyncio.run(main())
+
+
+@app.command()
+def serve(
+    host: str = typer.Option(None, "--host", help="Bind address (default: api.host, 127.0.0.1)."),
+    port: int = typer.Option(None, "--port", help="Port (default: api.port, 8765)."),
+    verbose: bool = typer.Option(False, "-v"),
+) -> None:
+    """Start the local web UI / API server (single user)."""
+    import uvicorn
+
+    from .api.app import create_app
+
+    _setup_logging(verbose)
+    services = _services()
+    s = services.settings
+    host, port = host or s.api.host, port or s.api.port
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        console.print(f"[yellow]Binding to {host}: the API has no authentication; expose it only on a trusted network.[/]")
+    console.print(f"DiligenceBrief web UI: [bold]http://{'localhost' if host in ('0.0.0.0', '::') else host}:{port}[/]")
+    uvicorn.run(create_app(services), host=host, port=port, log_level="info" if verbose else "warning")
 
 
 @app.command()
@@ -430,11 +449,11 @@ def show(
 @app.command()
 def export(
     case_id: str,
-    fmt: str = typer.Option("md", "--format", "-f", help="md | docx | pdf"),
+    fmt: str = typer.Option("md", "--format", "-f", help="md | html | pdf"),
     out: Path = typer.Option(None, "-o", help="Output path"),
     rebuild: bool = typer.Option(False, "--rebuild", help="Re-render the documents from stored data first."),
 ) -> None:
-    """Export the latest report (Markdown, Word or PDF)."""
+    """Export the latest report (Markdown, HTML or PDF)."""
     import shutil
 
     from .report.publisher import publish

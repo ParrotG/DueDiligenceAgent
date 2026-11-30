@@ -12,7 +12,7 @@
 |---|---|
 | Perceive（提示/上下文工程、降幻觉） | 共享原则提示词 `roles/prompts.py`；Brief 阶段扩展别名/控制结构作为后续上下文；按角色裁剪上下文（`brief_digest`）；证据必须为原文引文并机器校验 |
 | Reason（意图分类/路由、任务分解） | Intake 路由（`roles/intake.py`）；Planner 分解子问题（`roles/planner.py`）；Researcher⇄Critic 反思循环 |
-| Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura/pypdf/Playwright 抓取、FTS5 文档库检索、证据/数据点记录、独立 Docker 沙箱中的 shell/python/文件读写、Matplotlib/Graphviz 制图、证据截图、Wikimedia 图片、python-docx/LibreOffice 出版 |
+| Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura/pypdf/Playwright 抓取、FTS5 文档库检索、证据/数据点记录、独立 Docker 沙箱中的 shell/python/文件读写、Matplotlib/Graphviz 制图、证据截图、Wikimedia 图片、HTML 模板 + WeasyPrint 出版（HTML/PDF） |
 | Learn | （待开发）学习门控代理：从用户反馈/工作过程提炼 skill/preference，经人工审核后注入提示词 |
 | 人机协作 | 状态机中的 interrupt 检查点：确认 Brief、审批计划、审阅报告（可修订/补充研究/退回 Brief） |
 | 负责任 AI | 证据链与引文校验、事实/指控区分、来源分级、免责声明、网页内容视为不可信数据、沙箱隔离与环境变量清理、预算上限、完整日志；图表只用已核验数据并可追溯（G#→D#→E#→S#）、防误导制图规则、图片许可证白名单与署名、默认排除人物图像、替代文本、AI 生成声明 |
@@ -21,7 +21,10 @@
 ## 2. 总体架构
 
 ```
-CLI (Typer) ──► Orchestrator (workflow/orchestrator.py, 持久化状态机)
+Web UI (React, frontend/) ──AG-UI/SSE + REST──► FastAPI (api/)：RunManager 后台运行、LiveHub 实时事件
+CLI (Typer) ─────────────────────────────────┐        │
+                                             ▼        ▼
+                                Orchestrator (workflow/orchestrator.py, 持久化状态机)
                    │  每个阶段调用一个/一组 agent（roles/*）
                    ▼
               run_agent (roles/runner.py): 统一运行包装
@@ -31,13 +34,14 @@ CLI (Typer) ──► Orchestrator (workflow/orchestrator.py, 持久化状态机
                    │ function tools (roles/tools.py)
                    ▼
   web/ (search, fetch)   storage/ (CaseStore, DocumentLibrary)   sandbox/ (Docker 容器)
-  report/ (图表、图标、图片、Word/PDF)   vision.py (多模态通用接口)
+  report/ (图表、图标、图片、HTML 模板/PDF)   vision.py (多模态通用接口)
                    ▼
   SQLite: data/cases.db (业务)   data/sessions.db (对话记忆)   data/cases/<id>/ (文档库、报告、工作区)
 ```
 
 `Services`（`services.py`）是依赖容器：settings、db、store、library、searcher、fetcher、events、sandbox、
-可选的 `model_provider`（测试时注入假模型）。所有 agent 通过 `AgentContext`（`roles/context.py`）拿到它。
+`live`（实时事件中心）、可选的 `model_provider`（测试时注入假模型）和 `vision`。`reconfigure()` 用于网页修改设置后
+重建与设置绑定的组件（数据库、事件总线和事件中心保持不变）。所有 agent 通过 `AgentContext`（`roles/context.py`）拿到它。
 
 ## 3. 工作流与状态机
 
@@ -59,16 +63,20 @@ await_report_review ─accept→ done（重新发布一次，文档状态改为 
   每个阶段结果都已落库，因此任意时刻中断后可 `resume`。
 - `auto=True` 时自动通过所有检查点；`config.toml [workflow]` 中 `confirm_brief/approve_plan/review_report` 可单独关闭。
 - `stop_after ∈ {brief, plan, research, verify, report}` 用于分阶段调试。
+- `pause_check`：每个阶段开始前调用，返回 True 时在阶段边界暂停（网页的“暂停”按钮）。
 
-### 3.1 HITL 协议（后续 API/前端直接复用）
+### 3.1 HITL 协议（CLI 与 Web 共用）
 
 `advance()` 返回 `Outcome`；若 `outcome.interrupt` 非空，展示 `interrupt.payload` 并把用户决定作为 `response` 回传：
 
 | interrupt.kind | payload | response |
 |---|---|---|
-| `confirm_brief` | `version`, `brief`(ResearchBrief JSON), `markdown` | `{"action":"confirm","notes":"…"}` 或 `{"action":"revise","feedback":"…"}`（选择歧义候选实体即为带说明的 revise） |
-| `approve_plan` | `version`, `plan`(ResearchPlan JSON), `markdown` | `{"action":"approve","drop_tasks":["T3"]}` 或 `{"action":"revise","feedback":"…"}` |
-| `review_report` | `version`, `markdown`, `overall_risk`, `files`（md/docx/pdf 路径）, `figures`（已选图表）, `layout_review`（版面检查结果） | `{"action":"accept"}` / `{"action":"revise","instructions":"…"}` / `{"action":"figures","feedback":"…"}` / `{"action":"research","questions":["…"]}` / `{"action":"rebrief","feedback":"…"}` |
+| `confirm_brief` | `version`, `brief`(ResearchBrief JSON), `markdown` | `{"action":"confirm","notes":"…","brief":{…可选，人工修改后的完整 brief，存为新版本}}` 或 `{"action":"revise","feedback":"…"}`（选择歧义候选实体即为带说明的 revise） |
+| `approve_plan` | `version`, `plan`(ResearchPlan JSON), `markdown` | `{"action":"approve","drop_tasks":["T3"],"tasks":[…可选，人工编辑/新增后的任务列表，存为新版本计划]}` 或 `{"action":"revise","feedback":"…"}` |
+| `review_report` | `version`, `markdown`, `overall_risk`, `files`（md/html/pdf 路径）, `figures`（已选图表）, `layout_review`（版面检查结果） | `{"action":"accept"}` / `{"action":"revise","instructions":"…","annotation_ids":["N1"]}` / `{"action":"figures","feedback":"…","annotation_ids":[…]}` / `{"action":"research","questions":["…"]}` / `{"action":"rebrief","feedback":"…"}` |
+
+`revise` / `figures` 会带上批注（见 10.4）：不传 `annotation_ids` 时取当前版本全部 open 批注（`question` 类除外；`figures` 只取图表批注）。
+批注被整理成编号清单附在修订指令后面，并标记为 `submitted`（记录在哪个版本提交）。有批注时 instructions 可以为空。
 
 interrupt 存于 `interrupts` 表（open/resolved，含 response），可审计。
 
@@ -111,7 +119,10 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
 - `max_case_tokens` 超限时，新的研究任务抛 `BudgetExceeded`（任务标记为 skipped）。核查与综合不受此限制，保证仍能产出部分报告。
 - 达到 `max_turns` 时由 `error_handlers["max_turns"]` 兜底：以 `tool_choice="none"` 追加一轮，强制基于已有信息输出结构化结果。
 - `ModelBehaviorError`（输出格式错误）自动重试一次。
-- `ToolEventHooks` 把每次工具调用写成 `tool_call` 事件（CLI 实时显示；后续 SSE 推送）。
+- `ToolEventHooks` 把每次工具调用写成 `tool_call` 事件（持久化，CLI 实时显示，网页事件日志）。
+- 主运行改为 `Runner.run_streamed`，流事件经官方 `ag_ui_openai_agents.AGUITranslator` 转成 AG-UI 事件（文本、推理、工具调用），
+  打上 `subagent_run_id` 后推送到 `services.live`；每次 `run_agent` 前后发 `SUBAGENT_STARTED` / `SUBAGENT_FINISHED`（失败时 `SUBAGENT_ERROR`）。
+  没有案件 id 时（如 intake）只消费流，不推送。补救轮、JSON 修复等内部追加调用仍用非流式 `Runner.run`。
 
 ## 6. 存储
 
@@ -126,6 +137,8 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
 | `evidence` / `findings` | 证据与论断 |
 | `datapoints` / `figures` / `assets` | 数据点（D#）、图表（G#，按报告版本，draft/selected/rejected）、外部图片与截图（A#，含许可证与署名） |
 | `interrupts` | 人工检查点 |
+| `annotations` | 审阅批注（N#）：按报告版本，`block`（data-block id）+ quote/prefix/suffix 锚点，状态 open/submitted/resolved/orphaned |
+| `chat_threads` | 案件助手的对话历史（AG-UI 消息列表，取自 MESSAGES_SNAPSHOT） |
 | `events` / `llm_runs` / `spans` | 可观测性：工作流事件、token 用量、SDK trace span |
 | `learnings` | 学习门控预留（kind/scope/status：proposed/approved/rejected） |
 
@@ -133,7 +146,9 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
 
 文档库全文按 `data/cases/<id>/library/S#.txt` 解析（不依赖记录中的绝对路径），因此容器内（/app/data）与宿主机（./data）创建的案件可以互相读取。
 
-文件布局：`data/cases/<case_id>/library/S#.txt|json`、`reports/report_vN.md|docx|pdf`、`figures/vN/G#.png`、`assets/A#.*`、`workspaces/<task>/`（沙箱工作区：unix_local 下实时写入，docker 下在任务结束后导出）；
+schema 版本 3（新增 `annotations`、`chat_threads`）；`CREATE TABLE IF NOT EXISTS` 保证旧库自动补表。
+
+文件布局：`data/cases/<case_id>/library/S#.txt|json`、`reports/report_vN.md|html|pdf`、`figures/vN/G#.png`、`assets/A#.*`、`workspaces/<task>/`（沙箱工作区：unix_local 下实时写入，docker 下在任务结束后导出）；
 `data/cache/fetch/` 是抓取缓存（TTL 见配置）。
 
 ## 7. Web 工具层（`web/`）
@@ -228,7 +243,7 @@ illustrating（roles/illustrator.py）
       agent 失败或选择为空时回退到标准图表
    ▼
 publishing（report/publisher.py）
-   Markdown（含图）→ python-docx（docx_builder.py）→ LibreOffice 转 PDF（pdf.py）→ 视觉版面检查（可选）
+   Markdown（含图）→ HTML（html_builder.py + templates/）→ WeasyPrint 转 PDF（pdf.py）→ 视觉版面检查（可选）
 ```
 
 ### 9.2 数据点与图表的可追溯性
@@ -240,14 +255,22 @@ publishing（report/publisher.py）
 - 配色来自经过 CVD 校验的调色板（`report/style.py`）：分类色固定顺序；风险等级使用保留的状态色，且总是与图标和文字标签一起出现。
 - 每张图的图注下方附来源行，附录 C 列出图表使用的数据点和外部图片的许可证。
 
-### 9.3 Word 模板（`report/docx_builder.py`）
+### 9.3 HTML 报告模板（`report/html_builder.py`、`report/templates/`）
 
-样式由代码设定（A4、Calibri/Carlito、标题色、Caption、Evidence Quote 等），结构为：封面（风险徽章、元数据、免责声明）
-→ 目录（TOC 域，Word 打开时刷新；LibreOffice 转 PDF 时用 UNO 脚本 `report/scripts/lo_convert.py` 更新页码）
-→ 执行摘要 → 主体概况表 → 关键风险表 → 各主题章节（插图）→ 时间线 → 信息缺口 → 附录 A 证据索引 / B 来源 / C 数据与图片署名 / D 方法与负责任 AI 声明。
-`[F#]` 为指向证据索引书签的内部超链接，证据中的 `[S#]` 链接到来源表；图片带替代文本（docPr descr）。
+报告只渲染一次：`build_html` 用 Jinja2 模板 `report.html.j2` 和样式表 `report.css` 生成 `reports/report_vN.html`，
+同一页面既是网页审阅视图，也是 PDF 的源（WeasyPrint，CSS Paged Media）。之前的 DOCX/LibreOffice 链路已删除。
 
-图标：`report/icons.py` 内置 Lucide 1.84（ISC 许可，2151 个，压缩 JSON），支持按名称和标签搜索；cairosvg 着色后栅格化。
+- 结构：封面（风险徽章、元数据、免责声明）→ 目录 → 执行摘要 → 主体概况表 → 关键风险表 → 各主题章节（插图）→ 时间线 → 信息缺口
+  → 附录 A 证据索引 / B 来源 / C 数据与图片署名 / D 方法与负责任 AI 声明。
+- 打印规则（`@media print`）：`@page` 页边距与页眉页脚（`string-set` 取主体名称和草稿/已审阅状态，`counter(page)`/`counter(pages)` 页码），
+  封面不带页眉页脚，目录页码用 `target-counter()` 自动计算（不再需要“更新域”），表头跨页重复，图表不跨页拆分。
+- 屏幕规则（`@media screen`）：纸张式居中排版，以及批注高亮等交互样式。
+- 引用：`[F#]` 链接到附录 A 的锚点，`[S#]` 链接到来源表；图片带 `alt`；图标为内联 SVG（Lucide，WeasyPrint 直接渲染）。
+- **块标识**：每个可批注元素带稳定的 `data-block`：`exec.pN`（执行摘要）、`sK.pN`（第 K 节第 N 段/列表项）、`risk.N`、`tl.N`、`gap.N`、
+  `glance.N`、`fig.G#`、`cover.title`。`block_texts(html)` 把 HTML 解析为 块 id → 纯文本，用于批注校验、助手读取报告和版本对比。
+- PDF 生成在线程中执行并加锁（`html_to_pdf`）；`pdf_available()` 检查 WeasyPrint 的系统库（Pango）。生成时开启 `pdf_tags`（带标签 PDF）。
+
+图标：`report/icons.py` 内置 Lucide 1.84（ISC 许可，2151 个，压缩 JSON），支持按名称和标签搜索。
 synthesizer 在提示词中拿到推荐图标列表，无效名称由 `icons.resolve` 按章节关键词兜底。
 
 ### 9.4 多模态（通用接口）
@@ -293,15 +316,87 @@ synthesizer 在提示词中拿到推荐图标列表，无效名称由 `icons.res
 | 依赖 | 用途 | 缺失时 |
 |---|---|---|
 | Graphviz `dot` | 结构图 | 跳过结构图（`check` 中提示） |
-| LibreOffice（+ python3-uno） | PDF（+ 目录页码） | 不生成 PDF / 目录无页码 |
-| libcairo | 图标栅格化 | 文档不带图标 |
+| Pango（WeasyPrint） | PDF | 不生成 PDF（HTML 照常生成） |
 | Playwright Chromium | 证据截图 | 不截图 |
 
 后端镜像已包含全部依赖；沙箱镜像包含 matplotlib、Graphviz 和字体，供 illustrator 在沙箱中自由制图（默认 2 GB 内存、2 CPU、512 进程）。
 
-## 10. 配置
+## 10. Web API 与前端（`api/`、`live.py`、`frontend/`）
 
-`config.toml`（默认值）→ `.env.local`（密钥）→ 环境变量 `DILIGENCE_<SECTION>__<KEY>`（优先级最高）。
+启动：`uv run diligence serve`（默认 `127.0.0.1:8765`，单用户，无认证；`[api]` 可改）。前端开发用 `pnpm dev`（5173 端口，代理 `/api`）；
+`pnpm build` 生成的 `frontend/dist` 由 FastAPI 直接提供（容器镜像已包含）。
+
+### 10.1 后端结构
+
+| 模块 | 作用 |
+|---|---|
+| `api/app.py` | `create_app(services)`：挂载路由、托管前端静态文件；lifespan 中创建 `RunManager` 并给事件中心设置状态快照函数 |
+| `api/runs.py` | `RunManager`：每个案件一个 asyncio 任务驱动 `Orchestrator.advance`，与 HTTP 连接解耦；`start / pause / cancel`；运行结束发 `RunEnded` |
+| `live.py` | `LiveHub`：事件总线的持久事件 → `CUSTOM case_event`；`stage` 事件 → `STEP_STARTED/FINISHED`；状态相关事件 → `STATE_SNAPSHOT`；agent 流事件直接转发 |
+| `api/agui_workflow.py` | `POST /api/agui/workflow`：工作流的 AG-UI 端点（见 10.2） |
+| `api/copilot.py` | `POST /api/agui/copilot`：案件助手（见 10.3） |
+| `api/routes.py` | REST：案件增删改查与运行控制、事件、brief/plan/tasks、证据库各表与存档原文、发现的人工判定、报告版本/块文本/重新发布/版本对比、批注、对话历史、案件文件、系统检查 |
+| `api/settings_api.py` | 运行时设置（见 10.5） |
+| `api/state.py` | 案件状态快照（阶段进度、计数、任务、当前检查点）；检查点 → AG-UI `Interrupt`（带 `response_schema`） |
+
+### 10.2 工作流的 AG-UI 映射
+
+一次 AG-UI run = 一次“附着”到案件（`threadId` = case id）：
+
+1. `RUN_STARTED` → `STATE_SNAPSHOT` → 回放 `forwardedProps.after_seq` 之后的持久事件（`CUSTOM case_event`，页面刷新后补齐）；
+2. 请求带 `resume`（回答当前检查点，`interruptId` 必须是当前 open 的 interrupt）或 `forwardedProps.command = "start"` 时，启动后台运行；
+3. 后台运行期间实时转发：阶段 `STEP_*`；每个 agent 运行一个 `SUBAGENT_*` 窗口，内含其文本/推理/工具调用事件；空闲时每 15 秒发一次心跳；
+4. 后台运行结束时：先补发关闭事件，再 `STATE_SNAPSHOT` → `RUN_FINISHED`。`outcome` 为 `interrupt`（检查点，带 `reason = diligence:<kind>`、
+   `response_schema`、`metadata.payload`）、`success`（暂停/完成）或 `cancelled`；失败时为 `RUN_ERROR`。
+
+客户端可以在任意时刻连接（运行中途、刷新后），而 `@ag-ui/client` 会严格校验事件顺序（例如 CONTENT 之前必须有 START，
+RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为每个连接单独记录状态：
+连接时补发正在运行的 subagent 和阶段的开始事件；丢弃该连接没见过开始事件的窗口的后续事件；结束前为仍打开的窗口补发 END 事件。
+`frontend/scripts/agui-check.mjs` 用官方客户端（开启校验）跑完三个检查点和一次助手审批，作为协议回归测试。
+
+### 10.3 案件助手（官方集成）
+
+使用 AG-UI 官方的 OpenAI Agents SDK 集成 `ag-ui-openai-agents`（`AGUITranslator`，AG-UI 仓库 `integrations/openai-agents/python`）：
+
+- 只读工具：案件状态、发现检索与详情（含证据原文和来源）、存档全文检索、报告块大纲与全文、批注列表。
+- 动作工具：`add_annotation`（直接执行）；`respond_to_checkpoint`、`control_run` 声明 `needs_approval=True`：SDK 在执行前暂停，
+  集成把它转成 `reason = tool_approval` 的 AG-UI interrupt；用户在面板中批准后，`resume_tool_calls` 校验服务器签名（HMAC，单次有效）后执行。
+  签名密钥优先取环境变量 `AG_UI_OPENAI_AGENTS_APPROVAL_SECRET`，否则自动生成并保存在 `data/.copilot_approval_secret`，重启后审批仍有效。
+- 页面当前选中的内容（报告块、finding、来源、图表）作为 AG-UI `context` 发送，并附加到指令中。
+- 对话历史取自 `MESSAGES_SNAPSHOT` 存入 `chat_threads`；token 记入 `llm_runs`（agent=`copilot`）和案件总量。模型可用 `[llm.role_models] copilot` 单独指定。
+- 前端发送新消息时，如果还有未处理的审批，会自动以 `cancelled` 回复（AG-UI 规定每个 open interrupt 都必须有 resume 条目）。
+
+### 10.4 批注与修订
+
+- 前端在同源 iframe 中显示报告 HTML：选中文字（必须在同一个块内）或点击段落后添加批注，类型为
+  factual_error / wording / missing / remove / figure / question / other；高亮使用 CSS Custom Highlight API，不修改报告 DOM。
+- 服务端校验块 id 存在且引文确实出现在块文本中（忽略空白差异）。
+- 修订时批注按 `[N#] 类型 at 块 (节标题) on "引文": 意见` 的格式交给 synthesizer。
+  提示词要求：逐条处理批注；没有被批注或指令涉及的章节，措辞保持不变；仍然成立的 [F#] 引用不得删除。
+- 新版本生成后，旧版本中已提交的批注出现在“Check in this version”中，由审阅者确认后标记为 resolved。
+- 版本对比 `GET /reports/diff?a=&b=`：按块比较，并给出词级差异；图表块按出现顺序对齐（每个版本的 G# 编号不同）。
+
+### 10.5 运行时设置
+
+- 优先级：初始化参数 > 环境变量 > `.env.local` > `data/settings.override.toml`（网页写入）> `config.toml` > 代码默认值。
+- 只有白名单内的非敏感字段可以在网页上修改（`settings_api.FIELDS`）：模型与思考强度（含各角色）、视觉、检查点开关与预算、检索、报告、沙箱、助手回合数。
+  API key 在网页上不可读也不可写，只显示“已配置/缺失”。
+- 保存前先校验（构造 `Settings()`，失败时回滚文件）；保存后调用 `Services.reconfigure` 立即生效。有案件正在运行时拒绝修改（409）。
+
+### 10.6 前端结构（`frontend/src/`）
+
+| 文件 | 内容 |
+|---|---|
+| `lib/live.ts` | 工作流连接：`HttpAgent` 附着、reducer（把 AG-UI 事件整理成 subagent 卡片、事件列表、状态）、断线重连、空闲时轮询、`resumeCheckpoint` |
+| `lib/store.ts` | zustand：当前案件、标签页、选中内容（focus，同时作为助手上下文）、实时状态 |
+| `components/layout/*` | 顶栏（状态、预算、暂停/取消/继续）、左栏（案件与报告下载）、主栏标签、右栏 |
+| `components/interrupts/CheckpointCard.tsx` | 三种检查点表单（brief 可直接编辑；plan 可编辑/删减/新增任务；报告审阅的各个动作） |
+| `components/CopilotPanel.tsx` | 助手对话、工具调用展开、审批卡片 |
+| `views/*` | 概览、过程（agent 卡片 / 事件日志）、计划、证据库（+ 抽屉：证据链图、原文高亮、人工判定）、图表、报告审阅、版本对比 |
+
+## 11. 配置
+
+`config.toml`（默认值）→ `data/settings.override.toml`（网页修改的运行时设置）→ `.env.local`（密钥）→ 环境变量 `DILIGENCE_<SECTION>__<KEY>`（优先级最高）。
 加载逻辑在 `config.py`：从 cwd 向上查找含 `config.toml` 的目录作为项目根，也可用 `DILIGENCE_ROOT` 指定。
 
 常用参数：
@@ -312,14 +407,15 @@ synthesizer 在提示词中拿到推荐图标列表，无效名称由 `icons.res
   - `[llm.extra_body]`：厂商特有字段，原样合并进请求体，例如思考开关。
 - `[workflow]`：检查点开关、各角色 `max_turns`、`max_tasks`、`max_parallel_workers`、`worker_max_rounds`、`max_case_tokens`、
   `search_budget`/`fetch_budget`（按角色设置单次运行的工具预算）、`dimensions`（规划维度）、`report_language`。
-- `[llm.vision]`：见 9.4；`[report]`：输出格式、是否运行 illustrator、图表/证据图/参考图/沙箱自由制图数量上限、许可证白名单、PDF 引擎、版面检查页数。
+- `[llm.vision]`：见 9.4；`[report]`：输出格式（md/html/pdf）、纸张大小、是否运行 illustrator、图表/证据图/参考图/沙箱自由制图数量上限、许可证白名单、版面检查页数。
+- `[api]`：Web 服务的 host/port、助手最大回合数、前端构建目录。
   开发调试可用 `diligence illustrate <case_id> [--feedback "..."]` 对最新报告版本重新配图并重新发布。
 - `llm.api = "litellm"`：所有 agent 经 LiteLLM 调用供应商原生 API（`llm.model_provider_for` 返回 `LitellmKeyProvider`）。
 - `[fetch]`/`[search]`/`[sandbox]`：见文件内注释。
 
 Tracing：`llm.configure_llm` 用 `SqliteTraceProcessor` 替换 SDK 默认的 OpenAI 上传器，trace 只写本地 `spans` 表。
 
-## 11. 测试
+## 12. 测试
 
 ```bash
 cd backend && uv run pytest -q
@@ -337,30 +433,34 @@ cd backend && uv run pytest -q
 - `test_cli.py`：用模拟键盘输入驱动交互式 CLI。
 - `test_units.py`：引文定位、存储、规划归一化、来源分级、HTTP 抓取（respx）与安全拦截。
 - `test_report.py`：图表渲染与校验、数据点数值校验、图标、许可证策略（模拟 Commons API）、视觉三种模式（假视觉后端）、
-  带图表的全流程 + docx 结构（书签、超链接、替代文本）、illustrator 失败回退、`figures` 审阅动作、PDF 导出（有 LibreOffice 时）。
+  带图表的全流程 + HTML 结构（锚点、替代文本、data-block）、illustrator 失败回退、`figures` 审阅动作、PDF 导出（目录页码与页脚）。
+- `test_api.py`：经 AG-UI 端点完成检查点流程（中途附着、resume、拒绝错误的 interrupt id）、REST 视图与文件访问限制、批注 → 修订 → 版本对比、
+  发现的人工判定；助手的只读回答、需要审批的动作（批准前不执行，批准后执行）；运行控制、设置白名单与校验、删除案件。
+- 假模型支持流式（`stream_from_response`），所以测试走的是与生产相同的 `run_streamed` + 翻译路径。
 
 联网冒烟测试：`uv run diligence check`、`search`、`fetch`。真实 LLM 全流程：`run … --auto --stop-after brief` 逐段验证。
 
 新增 agent 时，在 `FakeModel` 中加对应的 `_<role>` 脚本，并在 `_role` 的 marker 表里登记提示词片段。
 
-## 12. 开发路线（剩余模块）
+## 13. 开发路线（剩余模块）
 
 | 优先级 | 模块 | 要点 |
 |---|---|---|
 | P0 | 真实模型联调 | 填好 key/model 后逐段运行，按实际行为调提示词与预算 |
 | P1 | 学习门控（Learning Gate） | 监听 `events`/`interrupts`（用户修订、拒绝、反复纠正、成功检索路径）→ 先用规则触发，再由 LLM 起草 `learnings` 提案 → 用户同意/拒绝/修改 → 按 scope 注入 `build_instructions(extra=…)` |
 | P1 | 评测 | 黄金实体集（有已知风险事件的公司与"干净"的公司），指标包括实体识别、已知风险召回、引文精确率、unsupported 比例、token 用量与耗时 |
-| P1 | FastAPI + SSE | 直接包装 `Orchestrator.start/advance`；`EventBus.subscribe` 推流；interrupt 协议见 3.1 |
-| P2 | React 前端（pnpm） | 案件列表、Brief 确认、计划审批、实时进度、报告审阅（引文悬浮显示证据）、学习收件箱、trace |
+| P2 | 前端增强 | 学习收件箱、trace 浏览、按案件设置预算、暗色主题 |
 | P2 | 护栏增强 / MCP | 注入检测、PII 脱敏；把结构化公开数据源（GLEIF、SEC EDGAR、Wikidata）封装成 MCP server |
 
-## 13. 已知限制
+## 14. 已知限制
 
 - 来源分级是基于域名表的启发式规则；DDGS 结果受上游搜索引擎限流影响。
 - 引文模糊匹配阈值为 0.85，对极短引文（<8 字符）一律拒绝，工具层要求 ≥20 字符。
 - `unix_local` 没有 OS 级隔离；`docker` 沙箱依赖宿主机 docker.sock。
 - researcher 的 token 消耗较高（实测单个任务约 80 万 token，主要是输入上下文）；可以调低 `researcher_max_turns`、`search_budget` / `fetch_budget`，或把 researcher 换成更便宜的模型。
 - 报告与整个程序目前按英文设计。
-- 宿主机运行时，结构图需要安装 Graphviz、PDF 需要 LibreOffice；容器内已包含。
+- 宿主机运行时，结构图需要安装 Graphviz、PDF 需要 Pango（WeasyPrint）；容器内已包含。
+- Web 服务为单用户、无认证，只应监听本机（compose 中端口只映射到 127.0.0.1）。
 - 证据截图来自页面的实时版本，可能与存档时内容不同（找不到引文时会在图注中注明）。
-- DOCX 打开时 Word 会提示更新域（用于刷新目录页码）。
+- WeasyPrint 的带标签 PDF（无障碍）不保证完全符合 PDF/UA。
+- 批注高亮依赖 CSS Custom Highlight API（Chrome 105+、Safari 17.2+、Firefox 140+）；旧浏览器只显示块级标记。

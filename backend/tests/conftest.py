@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+
+os.environ["DILIGENCE_OVERRIDES_FILE"] = os.devnull  # never pick up a developer's UI overrides
+
 import pytest
 from agents import set_trace_processors
 
@@ -16,7 +20,7 @@ def settings(tmp_path) -> Settings:
         storage={"data_dir": str(tmp_path / "data")},
         sandbox={"backend": "none"},
         workflow={"max_parallel_workers": 2, "worker_max_rounds": 2, "max_tasks": 4},
-        report={"formats": ["md", "docx"], "layout_review_pages": 0},
+        report={"formats": ["md", "html"], "layout_review_pages": 0},
     )
 
 

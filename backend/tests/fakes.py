@@ -81,20 +81,33 @@ def _split_input(input) -> tuple[list[str], list[str]]:
     return users, outputs
 
 
+async def stream_from_response(model, *args, **kwargs):
+    """Turn ``model.get_response`` into normalised Responses stream events (for run_streamed)."""
+    from agents.testing.model import ModelStep, _stream_events_for_step
+
+    names = ("system_instructions", "input", "model_settings", "tools", "output_schema", "handoffs", "tracing")
+    kwargs = {**dict(zip(names, args)), **kwargs}
+    resp = await model.get_response(**kwargs)
+    step = ModelStep(output=resp.output, usage=resp.usage, response_id=resp.response_id or "resp_fake")
+    for event in _stream_events_for_step(step, preserve_raw_usage=False):
+        yield event
+
+
 class FakeModel(Model):
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.critic_calls: dict[str, int] = defaultdict(int)
         self._n = 0
+        self._last_input = None
 
     # --- helpers --------------------------------------------------------
     def _call(self, name: str, args: dict) -> list:
         self._n += 1
         return [function_call(name, args, call_id=f"call_{self._n}")]
 
-    @staticmethod
-    def _final(obj: dict) -> list:
-        return [assistant_message(json.dumps(obj))]
+    def _final(self, obj: dict) -> list:
+        self._n += 1
+        return [assistant_message(json.dumps(obj), item_id=f"msg_{self._n}")]
 
     @staticmethod
     def _role(instructions: str) -> str:
@@ -102,6 +115,7 @@ class FakeModel(Model):
             "You are the critic": "critic", "intake router": "intake", "research-brief analyst": "brief",
             "research planner": "planner", "You are a research worker": "researcher", "fact-checker": "verifier",
             "report editor": "synthesizer", "report illustrator": "illustrator", "follow-up questions": "qa",
+            "case assistant of DiligenceBrief": "copilot",
         }
         for marker, role in markers.items():
             if marker in (instructions or ""):
@@ -110,19 +124,31 @@ class FakeModel(Model):
 
     # --- Model interface -------------------------------------------------
     async def get_response(self, system_instructions, input, model_settings, tools, output_schema, handoffs,
-                           tracing, *, previous_response_id=None, conversation_id=None, prompt=None) -> ModelResponse:
+                           tracing, previous_response_id=None, conversation_id=None, prompt=None) -> ModelResponse:
         role = self._role(system_instructions)
         self.calls.append(role)
+        self._last_input = input
         users, outs = _split_input(input)
         text = "\n".join(users)
         output = getattr(self, f"_{role}")(text, outs)
         return ModelResponse(output=output, usage=Usage(requests=1, input_tokens=100, output_tokens=50,
                                                          total_tokens=150), response_id=None)
 
-    def stream_response(self, *args, **kwargs):  # pragma: no cover
-        raise NotImplementedError
+    def stream_response(self, *args, **kwargs):
+        return stream_from_response(self, *args, **kwargs)
 
     # --- scripted roles ----------------------------------------------------
+    def _copilot(self, text, outs):
+        items = self._last_input if isinstance(self._last_input, list) else []
+        last = items[-1] if items else {}
+        last = last if isinstance(last, dict) else last.model_dump()
+        if last.get("role") == "user":  # a new user turn: act on it
+            if "accept" in json.dumps(last.get("content")).lower():
+                return self._call("respond_to_checkpoint", {"action": "accept", "text": ""})
+            return self._call("get_case_status", {})
+        self._n += 1
+        return [assistant_message(f"Done. Last tool said: {outs[-1][:80]}", item_id=f"msg_{self._n}")]
+
     def _intake(self, text, outs):
         if "weather" in text.lower():
             return self._final({"intent": "out_of_scope", "subject": "", "purpose": "", "focus_areas": [],

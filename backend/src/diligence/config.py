@@ -4,8 +4,9 @@ Resolution order (highest priority first):
 1. Explicit keyword arguments to ``Settings(...)``
 2. Process environment variables (``DILIGENCE_`` prefix, ``__`` nesting)
 3. ``.env.local`` at the project root (secrets)
-4. ``config.toml`` at the project root (non-secret defaults)
-5. Defaults declared in this module
+4. ``data/settings.override.toml`` (runtime settings changed from the web UI; never secrets)
+5. ``config.toml`` at the project root (non-secret defaults)
+6. Defaults declared in this module
 
 The project root is located by walking up from the current directory until a
 ``config.toml`` is found; ``DILIGENCE_ROOT`` overrides the search.
@@ -53,6 +54,7 @@ class RoleModels(BaseModel):
     verifier: str = ""
     synthesizer: str = ""
     illustrator: str = ""
+    copilot: str = ""
 
 
 ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -69,6 +71,7 @@ class RoleReasoningEffort(BaseModel):
     verifier: ReasoningEffort = ""
     synthesizer: ReasoningEffort = ""
     illustrator: ReasoningEffort = ""
+    copilot: ReasoningEffort = ""
 
 
 class VisionSettings(BaseModel):
@@ -192,7 +195,7 @@ class SandboxSettings(BaseModel):
 class ReportSettings(BaseModel):
     """Report production: figures, reference images and document formats."""
 
-    formats: list[Literal["md", "docx", "pdf"]] = Field(default_factory=lambda: ["md", "docx", "pdf"])
+    formats: list[Literal["md", "html", "pdf"]] = Field(default_factory=lambda: ["md", "html", "pdf"])
     illustrate: bool = True             # run the illustrator agent (else standard figures only)
     max_figures: int = 8
     max_metric_charts: int = 3
@@ -204,12 +207,21 @@ class ReportSettings(BaseModel):
     )
     allow_people_images: bool = False
     figure_dpi: int = 200
-    pdf_engine: Literal["auto", "libreoffice", "none"] = "auto"
-    soffice_path: str = ""              # "" = search PATH
-    uno_python: str = ""                # python with the `uno` module ("" = auto: /usr/bin/python3)
-    convert_timeout_s: float = 180
+    page_size: Literal["A4", "Letter"] = "A4"
     layout_review_pages: int = 2        # PDF pages checked by the vision model (0 = off)
     organisation: str = "DiligenceBrief"  # shown on the cover / header
+
+
+class ApiSettings(BaseModel):
+    """Local web server (``diligence serve``). Single-user, binds to localhost by default."""
+
+    host: str = "127.0.0.1"
+    port: int = 8765
+    copilot_max_turns: int = 12
+    web_dist: str = ""                  # built frontend directory ("" = auto: <root>/frontend/dist)
+
+
+OVERRIDES_FILE = Path(os.environ.get("DILIGENCE_OVERRIDES_FILE") or PROJECT_ROOT / "data" / "settings.override.toml")
 
 
 class Settings(BaseSettings):
@@ -231,6 +243,7 @@ class Settings(BaseSettings):
     workflow: WorkflowSettings = Field(default_factory=WorkflowSettings)
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     report: ReportSettings = Field(default_factory=ReportSettings)
+    api: ApiSettings = Field(default_factory=ApiSettings)
 
     @classmethod
     def settings_customise_sources(
@@ -245,6 +258,7 @@ class Settings(BaseSettings):
             init_settings,
             env_settings,
             dotenv_settings,
+            TomlConfigSettingsSource(settings_cls, toml_file=OVERRIDES_FILE),
             TomlConfigSettingsSource(settings_cls),
         )
 
