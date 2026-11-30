@@ -5,6 +5,7 @@ import { MainPanel } from "./components/layout/MainPanel";
 import { RightPanel } from "./components/layout/RightPanel";
 import { Sidebar } from "./components/layout/Sidebar";
 import { TopBar } from "./components/layout/TopBar";
+import { LearningDialog } from "./components/LearningDialog";
 import { NewCaseDialog } from "./components/NewCaseDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { connect } from "./lib/live";
@@ -36,6 +37,7 @@ export default function App() {
       </Group>
       <NewCaseDialog />
       <SettingsDialog />
+      <LearningDialog />
     </div>
   );
 }

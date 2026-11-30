@@ -28,6 +28,7 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
+from rich.text import Text
 
 warnings.filterwarnings("ignore", message=".*SOCKS support.*")
 
@@ -536,6 +537,121 @@ def ask(case_id: str, question: str, verbose: bool = typer.Option(False, "-v")) 
             await services.aclose()
 
     asyncio.run(main())
+
+
+# ---------------------------------------------------------------------------
+# Learn stage
+# ---------------------------------------------------------------------------
+@app.command()
+def learn(case_id: str, verbose: bool = typer.Option(False, "-v")) -> None:
+    """Draft lesson proposals from a case and keep its approved plan as a few-shot example."""
+    _setup_logging(verbose)
+    from .learning.gate import learn_from_case
+
+    async def main() -> None:
+        services = _services()
+        try:
+            if services.store.get_case(case_id) is None:
+                console.print(f"[red]unknown case {case_id}[/]")
+                raise typer.Exit(1)
+            result = await learn_from_case(services, case_id)
+        finally:
+            await services.aclose()
+        console.print(f"{result.signals} signal(s) | proposed lesson ids: {result.proposed or 'none'} | "
+                      f"exemplar: {result.exemplar or '-'}")
+        for reason in result.screened_out:
+            console.print(f"  screened out – {reason}", style="yellow", markup=False)
+        if result.proposed:
+            console.print("Review them with: diligence learnings")
+
+    asyncio.run(main())
+
+
+@app.command()
+def learnings(
+    action: str = typer.Argument("list", help="list | show | approve | reject | disable"),
+    learning_id: int = typer.Argument(0, help="Learning id (for show / approve / reject / disable)."),
+    status: Optional[str] = typer.Option(None, "--status", help="Filter the list: proposed | approved | ..."),
+    content: Optional[str] = typer.Option(None, "--content", help="Edited lesson text when approving."),
+) -> None:
+    """Learning inbox: review what the Learn stage proposed; only approved items reach the prompts."""
+    from .learning.repo import LearningRepo
+
+    services = _services(with_llm=False)
+    repo = LearningRepo(services.db)
+    if action == "list":
+        table = Table("id", "kind", "scope", "status", "uses", "title", "case")
+        for item in repo.list(status=status):
+            table.add_row(str(item.id), item.kind, item.scope, item.status, str(item.uses), Text(item.title[:60]),
+                          item.source_case_id or "")
+        console.print(table)
+        return
+    item = repo.get(learning_id)
+    if item is None:
+        console.print(f"[red]unknown learning id {learning_id}[/]")
+        raise typer.Exit(1)
+    decisions = {"approve": "approved", "reject": "rejected", "disable": "disabled"}
+    if action in decisions:
+        item = repo.decide(learning_id, decisions[action], content=content)
+        console.print(f"learning {item.id} is now {item.status}")
+    elif action != "show":
+        console.print(f"[red]unknown action {action!r}[/]")
+        raise typer.Exit(2)
+    console.print(Panel(Text(f"{item.content}\n\nwhy: {item.rationale}"),  # Text: no markup parsing
+                        title=Text(f"#{item.id} {item.kind} → {item.scope} ({item.status}) – {item.title}")))
+
+
+@app.command("learn-eval")
+def learn_eval(
+    case: list[str] = typer.Option([], "--case", help="Reuse cases that already have a brief (repeatable)."),
+    suite: Optional[Path] = typer.Option(None, "--file", help="JSON list of {request, want?, avoid?}."),
+    want: str = typer.Option("", help="Dimensions the reviewer wants covered, comma-separated "
+                                      "(default: the supplier-screening set)."),
+    avoid: str = typer.Option("", help="Dimensions to leave out (default: esg_reputation, business_operations)."),
+    verbose: bool = typer.Option(False, "-v"),
+) -> None:
+    """Before/after evaluation of the Learn stage: the planner with learning off vs on, same brief."""
+    _setup_logging(verbose)
+    from .learning.evaluate import SUPPLIER_AVOID, SUPPLIER_SUITE, SUPPLIER_WANT, compare_case, prepare_case, save_results
+
+    want_dims = [x.strip() for x in want.split(",") if x.strip()] or SUPPLIER_WANT
+    avoid_dims = [x.strip() for x in avoid.split(",") if x.strip()] or SUPPLIER_AVOID
+    items = json.loads(suite.read_text("utf-8")) if suite else ([] if case else SUPPLIER_SUITE)
+
+    async def main() -> list:
+        services = _services()
+        rows = []
+        try:
+            jobs = [(cid, want_dims, avoid_dims) for cid in case]
+            for item in items:
+                console.print(f"preparing brief: {item['request']}", style="dim", markup=False)
+                cid = await prepare_case(services, item["request"])
+                jobs.append((cid, item.get("want") or want_dims, item.get("avoid") or avoid_dims))
+            for cid, w, a in jobs:
+                console.print(f"planning twice (learning off / on): {cid}", style="dim")
+                rows.append(await compare_case(services, cid, w, a))
+            console.print(f"results saved to {save_results(services, rows)}", style="dim", markup=False)
+        finally:
+            await services.aclose()
+        return rows
+
+    rows = asyncio.run(main())
+    table = Table("subject", "learning", "tasks", "wanted covered", "avoided present", "planner tokens",
+                  "learned ids", "dimensions")
+    for r in rows:
+        for label, s in (("off", r.off), ("on", r.on)):
+            table.add_row(Text(r.subject[:28]) if label == "off" else "", label, str(s.tasks),
+                          f"{s.want_covered}/{len(r.want)}", str(s.avoid_present), f"{s.tokens:,}",
+                          ",".join(map(str, s.learned_ids)) or "-", Text(", ".join(s.dimensions)))
+    console.print(table)
+    if rows:
+        n = len(rows)
+        mean = lambda f: sum(f(r) for r in rows) / n  # noqa: E731
+        console.print(
+            f"Mean over {n} case(s) – wanted covered: {mean(lambda r: r.off.want_covered):.2f} → "
+            f"{mean(lambda r: r.on.want_covered):.2f}; avoided present: {mean(lambda r: r.off.avoid_present):.2f} → "
+            f"{mean(lambda r: r.on.avoid_present):.2f}; planner tokens: {mean(lambda r: r.off.tokens):,.0f} → "
+            f"{mean(lambda r: r.on.tokens):,.0f}", markup=False)
 
 
 @app.command("sandbox-test")

@@ -225,6 +225,19 @@ class ApiSettings(BaseModel):
     web_dist: str = ""                  # built frontend directory ("" = auto: <root>/frontend/dist)
 
 
+class LearningSettings(BaseModel):
+    """Learn stage (``learning/``): lessons, few-shot exemplars and source reputation."""
+
+    enabled: bool = True                # inject approved lessons, exemplars and source hints
+    auto_learn: bool = True             # draft lesson proposals when a report is accepted
+    require_approval: bool = True       # lessons take effect only after a human approves them
+    max_proposals: int = 3              # lesson proposals per case
+    max_lessons_per_role: int = 5
+    max_exemplars: int = 1              # harvested few-shot examples per prompt (seeds always shown)
+    source_hints: bool = True
+    max_source_hints: int = 6           # domains per hint line
+
+
 OVERRIDES_FILE = Path(os.environ.get("DILIGENCE_OVERRIDES_FILE") or PROJECT_ROOT / "data" / "settings.override.toml")
 
 
@@ -248,6 +261,7 @@ class Settings(BaseSettings):
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     report: ReportSettings = Field(default_factory=ReportSettings)
     api: ApiSettings = Field(default_factory=ApiSettings)
+    learning: LearningSettings = Field(default_factory=LearningSettings)
 
     @classmethod
     def settings_customise_sources(

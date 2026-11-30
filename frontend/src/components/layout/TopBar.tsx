@@ -1,5 +1,5 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CirclePause, CirclePlay, CircleStop, Coins, Settings, ShieldCheck } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CirclePause, CirclePlay, CircleStop, Coins, GraduationCap, Settings, ShieldCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { startCase } from "@/lib/live";
 import { useLiveCase, useUi } from "@/lib/store";
@@ -9,6 +9,10 @@ import { Badge, Button, Tip } from "../ui";
 export function TopBar() {
   const caseId = useUi((s) => s.caseId);
   const setSettingsOpen = useUi((s) => s.setSettingsOpen);
+  const setLearningOpen = useUi((s) => s.setLearningOpen);
+  // Learn stage: lessons waiting for review (polled; the inbox refreshes it after decisions)
+  const proposed = useQuery({ queryKey: ["learnings"], queryFn: () => api.learnings(), refetchInterval: 20_000,
+                              select: (items) => items.filter((l) => l.status === "proposed").length });
   const live = useLiveCase(caseId);
   const st = live.state;
   const qc = useQueryClient();
@@ -71,6 +75,12 @@ export function TopBar() {
       ) : (
         <div className="flex-1 text-[13px] text-ink-3">No case selected</div>
       )}
+      <Tip content="Learning inbox: lessons from earlier cases">
+        <Button variant="ghost" size="sm" aria-label="Learning inbox" onClick={() => setLearningOpen(true)}>
+          <GraduationCap className="size-4" />
+          {!!proposed.data && <Badge className="bg-warning-soft text-[#8a6100]">{proposed.data}</Badge>}
+        </Button>
+      </Tip>
       <Tip content="Settings">
         <Button variant="ghost" size="icon" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
           <Settings className="size-4" />

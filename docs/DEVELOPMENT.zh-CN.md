@@ -13,7 +13,7 @@
 | Perceive（提示/上下文工程、降幻觉） | 共享原则提示词 `roles/prompts.py`；Brief 阶段扩展别名/控制结构作为后续上下文；按角色裁剪上下文（`brief_digest`）；证据必须为原文引文并机器校验 |
 | Reason（意图分类/路由、任务分解） | Intake 路由（`roles/intake.py`）；Planner 分解子问题（`roles/planner.py`）；Researcher⇄Critic 反思循环 |
 | Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura/pypdf/Playwright 抓取、FTS5 文档库检索、证据/数据点记录、独立 Docker 沙箱中的 shell/python/文件读写、Matplotlib/Graphviz 制图、证据截图、Wikimedia 图片、HTML 模板 + WeasyPrint 出版（HTML/PDF） |
-| Learn | （待开发）学习门控代理：从用户反馈/工作过程提炼 skill/preference，经人工审核后注入提示词 |
+| Learn（上下文学习） | `learning/`：Learning Gate 从检查点反馈与过程信号提炼经验，经人工批准后注入对应角色提示词；few-shot 示例库（种子示例 + 人工批准的计划，匿名化后按相似度检索）；按已核验证据计算的来源信誉（Beta 后验，bandit 式）。见 4.2 |
 | 人机协作 | 状态机中的 interrupt 检查点：确认 Brief、审批计划、审阅报告（可修订/补充研究/退回 Brief） |
 | 负责任 AI | 证据链与引文校验、事实/指控区分、来源分级、免责声明、网页内容视为不可信数据、沙箱隔离与环境变量清理、按角色的工具/回合预算、完整 token 记录与日志；图表只用已核验数据并可追溯（G#→D#→E#→S#）、防误导制图规则、图片许可证白名单与署名、默认排除人物图像、替代文本、AI 生成声明 |
 | Bonus | Agentic RAG（案件文档库）、可观测性（events/llm_runs/spans）、离线可复现测试、多模态视觉审阅（通用接口）、Word/PDF 报告；后续：评测集、MCP、高级护栏 |
@@ -117,6 +117,24 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
 5. Synthesizer / editor 只能引用 supported/partial 的 finding；`clean_citations` 删除未知引用；`render.py` 生成证据索引和来源列表。
 
 来源分级（`web/source_tier.py`）：official > major_media > reference > other，是透明的启发式规则，可按需扩充域名表。
+
+### 4.2 Learn 阶段（`learning/`）
+
+跨案件的上下文学习。三种机制共用 `learnings` 表（kind = preference / tactic / exemplar），不改动表结构：
+
+| 模块 | 作用 | 是否用 LLM | 生效条件 |
+|---|---|---|---|
+| `signals.py` | 从 events / tasks / findings 收集信号：审阅人修订、删减任务、直接编辑（A）；critic 意见、unsupported 结论、被拒引文、轮数用尽（C） | 否 | — |
+| `gate.py` | learning analyst 一次无工具调用，起草 ≤N 条经验（preference 来自审阅信号，tactic 来自过程信号）；确定性筛查：剔除 case_specific、含本案名称、含 PII、与已有经验重复的提案 | 是（每案 1 次，无信号时不调用） | 人工批准（`require_approval`） |
+| `exemplars.py` + `seeds.py` | few-shot：Intake/Planner 的手写种子示例；人工批准的计划匿名化后存为 planner 示例，按画像（主体类型/行业/法域/用途/关注点）Jaccard 相似度取 top-k | 否 | 计划由人工批准（非 auto） |
+| `reputation.py` | 每个域名：引用的证据进入 supported/partial 结论记为奖励，unsupported/contradicted 记为惩罚；score = (s+1)/(s+r+2)；反复抓取却没有证据的域名标为低产出 | 否 | 自动（只是提示） |
+| `inject.py` | `run_agent` 开头一行 `with_learnings(ctx, agent)`：把该角色已批准的经验、示例、来源提示追加到 instructions；`uses` 计数并记录 `learning_applied` 事件 | 否 | `learning.enabled` |
+
+- 触发：报告 accept 后 `Orchestrator._learn` 自动运行（失败只记 warning，不影响主流程）；也可 `diligence learn <case_id>` 或 `POST /api/cases/{id}/learn` 手动运行（例如只跑到计划阶段的演示）。
+- 收件箱：顶栏学士帽按钮（`frontend/src/components/LearningDialog.tsx`，角标为待审数量）；CLI `diligence learnings [show|approve|reject|disable <id>] [--content 修改后的文本]`；API：`GET /api/learnings`、`POST /api/learnings/{id}`。
+- 评测（`evaluate.py`，`diligence learn-eval`）：同一 Brief 上 planner 关闭/开启学习各跑一次，按审阅偏好打分（想要的维度覆盖数、应排除维度出现数）并记录 planner token；结果写入 `data/evals/`。默认用 3 个供应商筛查请求，`--case` 复用已有 Brief 以节省额度。
+- 安全：经验只来自审阅人输入和系统自身判定，不从网页原文提炼（防止提示注入被“学”成长期规则）；示例与经验中的本案名称/标识/关联人替换为占位符或被拒绝。
+- 测试：`tests/test_learning.py`（FakeModel 中的 `learner` 角色）。
 
 ## 5. 运行包装 `run_agent`
 
@@ -474,9 +492,8 @@ cd backend && uv run pytest -q
 | 优先级 | 模块 | 要点 |
 |---|---|---|
 | P0 | 真实模型联调 | 填好 key/model 后逐段运行，按实际行为调提示词与预算 |
-| P1 | 学习门控（Learning Gate） | 监听 `events`/`interrupts`（用户修订、拒绝、反复纠正、成功检索路径）→ 先用规则触发，再由 LLM 起草 `learnings` 提案 → 用户同意/拒绝/修改 → 按 scope 注入 `build_instructions(extra=…)` |
 | P1 | 评测 | 黄金实体集（有已知风险事件的公司与"干净"的公司），指标包括实体识别、已知风险召回、引文精确率、unsupported 比例、token 用量与耗时 |
-| P2 | 前端增强 | 学习收件箱、trace 浏览、暗色主题 |
+| P2 | 前端增强 | trace 浏览、暗色主题 |
 | P2 | 护栏增强 / MCP | 注入检测、PII 脱敏；把结构化公开数据源（GLEIF、SEC EDGAR、Wikidata）封装成 MCP server |
 
 ## 14. 已知限制

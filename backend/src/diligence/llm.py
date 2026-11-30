@@ -108,6 +108,7 @@ def model_settings(settings: Settings, role: str = "", **overrides) -> ModelSett
     * provider extra fields -> ``llm.extra_body``
     * transient-error retries -> ``llm.retry_attempts`` (runner-managed, streaming-safe: a stream
                                is only retried before it has produced output)
+    * token usage in streams -> ``include_usage`` for ``llm.api = "litellm"`` (else usage stays 0)
     """
     llm = settings.llm
     kwargs: dict = {}
@@ -119,5 +120,7 @@ def model_settings(settings: Settings, role: str = "", **overrides) -> ModelSett
         kwargs["extra_body"] = dict(llm.extra_body)
     if llm.retry_attempts > 0:
         kwargs["retry"] = model_retry(llm.retry_attempts)
+    if llm.api == "litellm":  # LiteLLM streams report token usage only when asked to
+        kwargs["include_usage"] = True
     kwargs.update(overrides)
     return ModelSettings(**kwargs)
