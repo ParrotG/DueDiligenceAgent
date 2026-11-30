@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from ..schemas import (
     AnnotationRecord,
@@ -53,6 +53,8 @@ class CaseStatus:
 class CaseStore:
     def __init__(self, db: Database):
         self.db = db
+        # Called as (case_id, new_total) after every token increment (live usage display).
+        self.on_tokens: Callable[[str, int], None] | None = None
 
     # ------------------------------------------------------------------ cases
     def create_case(self, request: str, title: str = "") -> str:
@@ -84,7 +86,10 @@ class CaseStore:
         with self.db.transaction() as conn:
             conn.execute("UPDATE cases SET total_tokens = total_tokens + ? WHERE id=?", (tokens, case_id))
             row = conn.execute("SELECT total_tokens FROM cases WHERE id=?", (case_id,)).fetchone()
-        return int(row["total_tokens"]) if row else 0
+        total = int(row["total_tokens"]) if row else 0
+        if self.on_tokens is not None and row:
+            self.on_tokens(case_id, total)
+        return total
 
     def get_meta(self, case_id: str) -> dict[str, Any]:
         row = self.db.query_one("SELECT meta FROM cases WHERE id=?", (case_id,))

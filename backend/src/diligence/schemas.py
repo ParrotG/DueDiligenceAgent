@@ -227,6 +227,41 @@ class FinalReport(BaseModel):
 
 
 # --------------------------------------------------------------------------
+# Stage 5b': light revision (editor)
+# --------------------------------------------------------------------------
+class BlockEdit(BaseModel):
+    """One local change addressed to an annotatable report block."""
+
+    block: str = Field(description="Block id from the report listing: cover.title, exec.pN, sK.pN, risk.N, "
+                                   "tl.N, gap.N or fig.G#.")
+    op: Literal["replace", "delete", "insert_after"]
+    text: str = Field(description="New Markdown text for replace / insert_after: the paragraph or list item, "
+                                  "the risk description, timeline event, gap or figure caption. '' for delete, "
+                                  "or to keep a risk / timeline text unchanged.")
+    title: str = Field(description="risk.N only: new risk title; '' = keep. Required when inserting a risk.")
+    severity: Literal["", "high", "medium", "low"] = Field(description="risk.N only; '' = keep.")
+    date: str = Field(description="tl.N only: event date; '' = keep.")
+    finding_ids: list[str] = Field(description="risk.N / tl.N only: the complete list of supporting F# ids "
+                                               "after the edit; [] = keep the current list.")
+    annotation_ids: list[str] = Field(description="N# annotations this edit addresses.")
+
+
+class UnresolvedNote(BaseModel):
+    annotation_id: str
+    reason: str = Field(description="Why it cannot be handled by a local edit (e.g. needs new research).")
+
+
+class ReportEditPlan(BaseModel):
+    route: Literal["edit", "rewrite"] = Field(
+        description="edit = local block edits are enough; rewrite = the change affects the report as a "
+                    "whole and needs the synthesizer.")
+    reason: str = Field(description="One sentence explaining the route.")
+    edits: list[BlockEdit] = Field(description="The edits (route=edit); [] for rewrite.")
+    unresolved: list[UnresolvedNote]
+    summary: str = Field(description="Short change log for the reviewer.")
+
+
+# --------------------------------------------------------------------------
 # Stage 5c: Illustration
 # --------------------------------------------------------------------------
 class FigurePlacement(BaseModel):

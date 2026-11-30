@@ -84,7 +84,7 @@ def get_case_status(w: RunContextWrapper[CopilotContext]) -> str:
     c = _ctx(w)
     st = case_state(c.services, c.runs, c.case_id)
     keep = {k: st.get(k) for k in ("title", "status", "stage", "running", "pausing", "interrupt", "counts",
-                                   "total_tokens", "budget_tokens", "report_version", "report_status",
+                                   "total_tokens", "report_version", "report_status",
                                    "overall_risk", "tasks")}
     return json.dumps(keep, ensure_ascii=False)
 

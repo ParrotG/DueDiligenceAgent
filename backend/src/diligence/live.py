@@ -29,6 +29,7 @@ from ag_ui.core import (
     EventType,
     ReasoningEndEvent,
     ReasoningMessageEndEvent,
+    StateDeltaEvent,
     StateSnapshotEvent,
     StepFinishedEvent,
     StepStartedEvent,
@@ -247,6 +248,11 @@ class LiveHub:
             self.publish(case_id, StateSnapshotEvent(snapshot=self.state_fn(case_id)))
         except Exception:  # noqa: BLE001 - state is best effort
             log.exception("state snapshot failed for %s", case_id)
+
+    def publish_tokens(self, case_id: str, total: int) -> None:
+        """Live token counter: a JSON-Patch STATE_DELTA on the case state (after every LLM response)."""
+        if self.has_listeners(case_id):
+            self.publish(case_id, StateDeltaEvent(delta=[{"op": "replace", "path": "/total_tokens", "value": total}]))
 
     def end_run(self, case_id: str, outcome: dict[str, Any]) -> None:
         self.set_stage(case_id, None)

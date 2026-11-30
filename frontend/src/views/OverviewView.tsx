@@ -1,9 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Check, Circle, CircleDot } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, Check, Circle, CircleDot, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api";
+import { retryTasks } from "@/lib/live";
 import { useLiveCase, useUi } from "@/lib/store";
 import { cn, FINDING_STATUS, fmtTokens, RISK_STYLE, SEVERITY } from "@/lib/utils";
-import { Badge, Card, Empty, Spinner } from "@/components/ui";
+import { Badge, Button, Card, Empty, ErrorNote, Spinner, Tip } from "@/components/ui";
+
+const RETRYABLE = ["failed", "partial", "skipped"];
 
 export function OverviewView({ caseId }: { caseId: string }) {
   const live = useLiveCase(caseId);
@@ -16,6 +19,11 @@ export function OverviewView({ caseId }: { caseId: string }) {
     queryFn: () => api.blocks(caseId, latest!.version),
   });
   const usage = useQuery({ queryKey: ["usage", caseId], queryFn: () => api.usage(caseId) });
+  const qc = useQueryClient();
+  const retry = useMutation({
+    mutationFn: () => retryTasks(caseId),
+    onSettled: () => { qc.invalidateQueries({ queryKey: ["cases"] }); qc.invalidateQueries({ queryKey: ["tasks", caseId] }); },
+  });
   if (!st) return <div className="flex justify-center py-16"><Spinner /></div>;
 
   const risks = Object.entries(report.data ?? {}).filter(([k]) => k.startsWith("risk.")).slice(0, 6);
@@ -44,11 +52,22 @@ export function OverviewView({ caseId }: { caseId: string }) {
                   ))}
                 </div>} />
           <Stat label="Tokens used" value={fmtTokens(st.total_tokens)}
-                sub={<span className="text-[11.5px] text-ink-3">budget {fmtTokens(st.budget_tokens)}</span>} />
+                sub={<span className="text-[11.5px] text-ink-3">live · all agents</span>} />
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">
-          <Card title="Research tasks" actions={<button className="text-[12px] text-accent-2 hover:underline" onClick={() => setTab("plan")}>Plan →</button>}>
+          <Card title="Research tasks" actions={
+            <div className="flex items-center gap-2">
+              {!st.running && st.tasks.some((t) => RETRYABLE.includes(t.status)) && (
+                <Tip content="Run failed, partial and skipped tasks again (archived sources and evidence are reused)">
+                  <Button size="sm" variant="outline" loading={retry.isPending} onClick={() => retry.mutate()}>
+                    <RotateCcw className="size-3.5" /> Retry failed tasks
+                  </Button>
+                </Tip>
+              )}
+              <button className="text-[12px] text-accent-2 hover:underline" onClick={() => setTab("plan")}>Plan →</button>
+            </div>}>
+            {retry.isError && <div className="px-3.5 pt-2"><ErrorNote error={retry.error} /></div>}
             {st.tasks.length ? (
               <ul className="divide-y divide-line-2">
                 {st.tasks.map((t) => (
@@ -142,6 +161,6 @@ function Stat({ label, value, sub, onClick }: { label: string; value: React.Reac
 
 export function TaskDot({ status }: { status: string }) {
   const cls = status === "done" ? "bg-good" : status === "running" ? "pulse-dot bg-accent-2" : status === "failed" ? "bg-critical"
-    : status === "skipped" ? "bg-ink-3" : "bg-[#cfd3da]";
+    : status === "partial" ? "bg-warning" : status === "skipped" ? "bg-ink-3" : "bg-[#cfd3da]";
   return <span className={cn("size-2 shrink-0 rounded-full", cls)} title={status} />;
 }

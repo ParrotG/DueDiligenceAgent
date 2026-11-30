@@ -24,4 +24,4 @@ def build_intake_agent(settings) -> Agent[AgentContext]:
 async def classify_request(services, message: str) -> IntakeDecision:
     ctx = AgentContext.for_role(services, case_id="", role="intake", stage="intake")
     agent = build_intake_agent(services.settings)
-    return await run_agent(ctx, agent, message, max_turns=2, enforce_budget=False)
+    return await run_agent(ctx, agent, message, max_turns=2)

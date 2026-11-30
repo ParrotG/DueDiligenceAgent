@@ -52,7 +52,7 @@ class CasePatch(BaseModel):
 
 
 class Control(BaseModel):
-    action: Literal["start", "pause", "cancel"]
+    action: Literal["start", "pause", "cancel", "retry_tasks"]
 
 
 @router.get("/cases")
@@ -121,6 +121,14 @@ async def control(case_id: str, body: Control, request: Request) -> dict[str, An
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+    elif body.action == "retry_tasks":
+        if runs.active(case_id):
+            raise HTTPException(409, "stop the run before retrying tasks")
+        try:
+            Orchestrator(svc).requeue_tasks(case_id)
+            runs.start(case_id)
+        except (Busy, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
     elif body.action == "pause":
         if not runs.pause(case_id):
             raise HTTPException(409, "the case is not running")
@@ -159,7 +167,7 @@ async def interrupt_history(case_id: str, request: Request) -> list[dict[str, An
 async def usage(case_id: str, request: Request) -> dict[str, Any]:
     case = _case(request, case_id)
     svc = _svc(request)
-    return {"total_tokens": case["total_tokens"], "budget_tokens": svc.settings.workflow.max_case_tokens,
+    return {"total_tokens": case["total_tokens"],
             "by_agent": svc.store.usage_summary(case_id), "by_model": svc.store.models_used(case_id)}
 
 

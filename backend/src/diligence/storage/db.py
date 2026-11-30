@@ -199,7 +199,7 @@ CREATE TABLE IF NOT EXISTS chat_threads (
 CREATE TABLE IF NOT EXISTS interrupts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     case_id     TEXT NOT NULL REFERENCES cases(id),
-    kind        TEXT NOT NULL,                 -- confirm_brief | approve_plan | review_report | budget
+    kind        TEXT NOT NULL,                 -- confirm_brief | approve_plan | review_report
     payload     TEXT NOT NULL,
     response    TEXT,
     status      TEXT NOT NULL,                 -- open | resolved

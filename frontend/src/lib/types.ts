@@ -40,7 +40,6 @@ export interface TaskInfo {
 export interface CaseState extends CaseSummary {
   missing?: boolean;
   case_id: string;
-  budget_tokens: number;
   stages: StageInfo[];
   counts: {
     sources: number;
@@ -276,7 +275,6 @@ export interface SystemCheck {
 
 export interface Usage {
   total_tokens: number;
-  budget_tokens: number;
   by_agent: { agent: string; runs: number; requests: number; input_tokens: number; output_tokens: number;
               total_tokens: number; duration_ms: number; failures: number }[];
   by_model: { agent: string; model: string }[];

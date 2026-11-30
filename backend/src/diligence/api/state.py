@@ -112,7 +112,6 @@ def case_state(services, runs, case_id: str) -> dict[str, Any]:
         reached = len(STAGE_ORDER)  # every stage completed
     return {
         "case_id": case_id, **summary,
-        "budget_tokens": services.settings.workflow.max_case_tokens,
         "stages": [{"key": k, "label": label, "state": "done" if i < reached else ("current" if i == reached else "todo")}
                    for i, (k, label, _) in enumerate(STAGE_ORDER)],
         "counts": {

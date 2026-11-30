@@ -6,7 +6,7 @@ import { api, fileUrl } from "@/lib/api";
 import { useUi } from "@/lib/store";
 import type { CaseSummary } from "@/lib/types";
 import { cn, fmtDate, fmtTokens, RISK_STYLE, STATUS_LABEL } from "@/lib/utils";
-import { Badge, Button, Empty, Input, Spinner, Switch } from "../ui";
+import { Badge, Button, Empty, ErrorNote, Input, Spinner, Switch } from "../ui";
 
 export function Sidebar() {
   const [query, setQuery] = useState("");
@@ -36,6 +36,12 @@ export function Sidebar() {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-1.5 scroll-thin">
         {cases.isLoading && <div className="flex justify-center py-8"><Spinner /></div>}
+        {cases.isError && (
+          <div className="px-1.5 py-2">
+            <ErrorNote error={cases.error} />
+            <Button size="sm" variant="outline" className="mt-2" onClick={() => cases.refetch()}>Retry</Button>
+          </div>
+        )}
         {cases.data && !list.length && (
           <Empty icon={<FolderOpen className="size-6" />} title={query ? "No matching cases" : "No cases yet"}>
             {!query && "Start an investigation with “New”."}

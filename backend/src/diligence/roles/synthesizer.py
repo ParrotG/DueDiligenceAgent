@@ -74,7 +74,7 @@ def _synth_input(services, case_id: str, brief: ResearchBrief, findings: list[Fi
     return "\n\n".join(parts)
 
 
-def _clean_citations(report: FinalReport, allowed: set[str]) -> int:
+def clean_citations(report: FinalReport, allowed: set[str]) -> int:
     """Remove citations of unknown finding ids. Returns the number removed."""
     removed = 0
 
@@ -115,9 +115,9 @@ async def run_synthesis(
     agent = build_synthesizer_agent(services.settings, language)
     report: FinalReport = await run_agent(
         ctx, agent, _synth_input(services, case_id, brief, findings, instructions, previous),
-        max_turns=services.settings.workflow.synthesizer_max_turns, enforce_budget=False,
+        max_turns=services.settings.workflow.synthesizer_max_turns,
     )
-    removed = _clean_citations(report, {f.id for f in findings})
+    removed = clean_citations(report, {f.id for f in findings})
     from ..report.icons import resolve
 
     for s in report.sections:

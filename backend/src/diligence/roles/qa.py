@@ -38,4 +38,4 @@ async def ask(services, case_id: str, question: str) -> str:
         tools=list(QA_TOOLS),
     )
     session = SQLiteSession(session_id=f"qa:{case_id}", db_path=services.sessions_db)
-    return await run_agent(ctx, agent, question, max_turns=10, session=session, enforce_budget=False)
+    return await run_agent(ctx, agent, question, max_turns=10, session=session)

@@ -59,6 +59,7 @@ class Services:
             sandbox=SandboxProvider(settings.sandbox),
         )
         services.events.subscribe(services.live.on_case_event)
+        store.on_tokens = services.live.publish_tokens
         if with_llm:
             configure_llm(settings, trace_processors=[SqliteTraceProcessor(store)])
             services.model_provider = model_provider_for(settings)

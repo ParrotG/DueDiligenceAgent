@@ -36,7 +36,7 @@ export const api = {
   patchCase: (id: string, body: { title?: string; archived?: boolean; auto?: boolean }) =>
     req<CaseSummary>("PATCH", c(id), body),
   deleteCase: (id: string) => req<void>("DELETE", c(id)),
-  control: (id: string, action: "start" | "pause" | "cancel") => req<CaseState>("POST", `${c(id)}/control`, { action }),
+  control: (id: string, action: "start" | "pause" | "cancel" | "retry_tasks") => req<CaseState>("POST", `${c(id)}/control`, { action }),
   events: (id: string, after = 0) => req<CaseEvent[]>("GET", `${c(id)}/events?after=${after}&limit=5000`),
   interrupt: (id: string) => req<PendingInterrupt | null>("GET", `${c(id)}/interrupt`),
   usage: (id: string) => req<Usage>("GET", `${c(id)}/usage`),

@@ -114,7 +114,7 @@ class FakeModel(Model):
         markers = {  # order matters: the critic prompt also mentions "research worker"
             "You are the critic": "critic", "intake router": "intake", "research-brief analyst": "brief",
             "research planner": "planner", "You are a research worker": "researcher", "fact-checker": "verifier",
-            "report editor": "synthesizer", "report illustrator": "illustrator", "follow-up questions": "qa",
+            "revision editor": "editor", "report editor": "synthesizer", "report illustrator": "illustrator", "follow-up questions": "qa",
             "case assistant of DiligenceBrief": "copilot",
         }
         for marker, role in markers.items():
@@ -262,6 +262,27 @@ class FakeModel(Model):
             "figure_plan": [{"kind": "timeline", "purpose": "show sequence", "section_heading": "timeline",
                              "data_refs": ids[:1]}],
         })
+
+    def _editor(self, text, outs):
+        """Route "rewrite" when the instructions say REWRITE; otherwise edit the annotated blocks
+        (or the first executive-summary paragraph)."""
+        instructions = text.split("## Reviewer instructions")[1] if "## Reviewer instructions" in text else ""
+        if "REWRITE" in instructions:
+            return self._final({"route": "rewrite", "reason": "restructure requested", "edits": [],
+                                "unresolved": [], "summary": ""})
+        fid = (re.findall(r"^(F\d+) \(", text.split("## Verified findings")[1], flags=re.M) or [""])[0]
+        notes = re.findall(r"^- (N\d+) \[[a-z_]+\] at ([\w.]+)", text, flags=re.M)
+        targets = notes or [("", "exec.p1")]
+        edits = []
+        for nid, block in targets:
+            edit = {"block": block, "op": "replace", "text": f"Edited text [{fid}].", "title": "", "severity": "",
+                    "date": "", "finding_ids": [fid] if block.startswith("risk.") else [],
+                    "annotation_ids": [nid] if nid else []}
+            if block.startswith("fig."):
+                edit["text"] = "Edited caption."
+            edits.append(edit)
+        return self._final({"route": "edit", "reason": "local changes", "edits": edits,
+                            "unresolved": [], "summary": f"{len(edits)} block(s) edited"})
 
     def _illustrator(self, text, outs):
         figs = re.findall(r"^(G\d+) \[(\w+)\]", text, flags=re.M)

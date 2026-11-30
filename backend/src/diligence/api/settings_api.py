@@ -22,7 +22,7 @@ from ..config import OVERRIDES_FILE, Settings
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-ROLES = ("intake", "brief", "planner", "researcher", "critic", "verifier", "synthesizer", "illustrator", "copilot")
+ROLES = ("intake", "brief", "planner", "researcher", "critic", "verifier", "synthesizer", "editor", "illustrator", "copilot")
 
 # group -> [(path, label, help)]
 FIELDS: dict[str, list[tuple[str, str, str]]] = {
@@ -53,7 +53,8 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("workflow.researcher_max_turns", "Researcher max turns", ""),
         ("workflow.verifier_max_turns", "Verifier max turns", ""),
         ("workflow.illustrator_max_turns", "Illustrator max turns", ""),
-        ("workflow.max_case_tokens", "Token budget per case", "New agent runs stop once the case has used this many."),
+        ("workflow.light_revisions", "Light revisions", "The editor applies local report fixes itself; "
+                                                       "only report-wide changes trigger a full rewrite."),
     ],
     "Research": [
         ("search.backend", "Search backend", "DDGS backend ('auto' rotates engines)."),

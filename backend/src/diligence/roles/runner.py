@@ -4,8 +4,10 @@ Responsibilities:
 * attach tool-call event hooks (live progress + audit log);
 * stream every run to the live hub as AG-UI events (official ``ag_ui_openai_agents``
   translator), wrapped in ``SUBAGENT_STARTED`` / ``SUBAGENT_FINISHED`` for the web monitor;
-* record token usage per run and per case (``llm_runs`` / ``cases.total_tokens``);
-* enforce the per-case token budget before starting new work;
+* count case tokens after every model response (``on_llm_end``: live usage display) and
+  record usage per run (``llm_runs``);
+* retry transient provider errors (runner-managed model retries, see ``llm.model_settings``)
+  and resume a run interrupted by a connection error from its accumulated history;
 * graceful degradation: when an agent hits ``max_turns`` it gets one extra,
   tool-less turn to produce its structured output from what it has gathered;
 * retry once on malformed model output.
@@ -18,6 +20,9 @@ import json
 import re
 import time
 import uuid
+
+import httpx
+import openai
 from typing import Any
 
 from ag_ui.core import (
@@ -52,10 +57,6 @@ SALVAGE_MESSAGE = (
 )
 
 
-class BudgetExceeded(RuntimeError):
-    pass
-
-
 class ToolEventHooks(RunHooks[AgentContext]):
     async def on_tool_start(self, context: RunContextWrapper[AgentContext], agent: Agent, tool: Tool) -> None:
         raw = getattr(context, "tool_arguments", "") or ""
@@ -66,6 +67,12 @@ class ToolEventHooks(RunHooks[AgentContext]):
             args, shown = {}, raw[:160]
         context.context.emit("tool_call", f"{tool.name}({shown})", {"tool": tool.name, "args": args})
 
+    async def on_llm_end(self, context: RunContextWrapper[AgentContext], agent: Agent, response: Any) -> None:
+        ctx = context.context
+        total = getattr(getattr(response, "usage", None), "total_tokens", 0) or 0
+        if total and ctx.case_id:
+            ctx.services.store.add_tokens(ctx.case_id, total)
+
 
 _HOOKS = ToolEventHooks()
 _TRANSLATOR = AGUITranslator()
@@ -75,22 +82,36 @@ _INNER_SKIP = {EventType.RUN_STARTED, EventType.RUN_FINISHED, EventType.RUN_ERRO
 
 
 async def _stream(ctx: AgentContext, subagent_id: str, agent: Agent, input: Any, **kwargs: Any):
-    """``Runner.run_streamed`` + forward the translated AG-UI events to the live hub."""
+    """``Runner.run_streamed`` + forward the translated AG-UI events to the live hub.
+
+    A failing run re-raises its exception with the partial result attached as ``partial_result``
+    (completed steps, usage) so the caller can resume it.
+    """
     result = Runner.run_streamed(agent, input, context=ctx, **kwargs)
     hub = getattr(ctx.services, "live", None)
-    if hub is None or not ctx.case_id:
-        async for _ in result.stream_events():
-            pass
+    try:
+        if hub is None or not ctx.case_id:
+            async for _ in result.stream_events():
+                pass
+            return result
+        run_input = RunAgentInput(thread_id=ctx.case_id, run_id=subagent_id, messages=[], tools=[], context=[],
+                                  state=None, forwarded_props=None)
+        async for ev in _TRANSLATOR.to_agui(result, run_input, emit_messages_snapshot=False, emit_run_error=False):
+            if ev.type in _INNER_SKIP:
+                continue
+            if "subagent_run_id" in type(ev).model_fields:
+                ev.subagent_run_id = subagent_id
+            hub.publish(ctx.case_id, ev)
         return result
-    run_input = RunAgentInput(thread_id=ctx.case_id, run_id=subagent_id, messages=[], tools=[], context=[],
-                              state=None, forwarded_props=None)
-    async for ev in _TRANSLATOR.to_agui(result, run_input, emit_messages_snapshot=False, emit_run_error=False):
-        if ev.type in _INNER_SKIP:
-            continue
-        if "subagent_run_id" in type(ev).model_fields:
-            ev.subagent_run_id = subagent_id
-        hub.publish(ctx.case_id, ev)
-    return result
+    except Exception as exc:
+        exc.partial_result = result  # type: ignore[attr-defined]
+        raise
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Provider/transport failures worth resuming (the model call, not the agent's logic)."""
+    return isinstance(exc, (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError,
+                            httpx.TransportError))
 
 
 def _publish(ctx: AgentContext, ev: Any) -> None:
@@ -114,8 +135,6 @@ def _record(ctx: AgentContext, model: str, wrapper, t0: float, ok: bool, error: 
         requests=requests, input_tokens=inp, output_tokens=out, total_tokens=total,
         duration_ms=int((time.monotonic() - t0) * 1000), ok=ok, error=error,
     )
-    if total and ctx.case_id:
-        store.add_tokens(ctx.case_id, total)
 
 
 async def run_agent(
@@ -124,20 +143,12 @@ async def run_agent(
     input: str | list,
     *,
     max_turns: int,
-    enforce_budget: bool = True,
     sandbox_config: Any | None = None,
     session: Any | None = None,
     salvage_turns: int = 0,
 ) -> Any:
     """Run ``agent`` and return its ``final_output``."""
     settings = ctx.services.settings
-    if enforce_budget and settings.workflow.max_case_tokens and ctx.case_id:
-        case = ctx.services.store.get_case(ctx.case_id)
-        if case and case["total_tokens"] >= settings.workflow.max_case_tokens:
-            raise BudgetExceeded(
-                f"case token budget reached ({case['total_tokens']} >= {settings.workflow.max_case_tokens})"
-            )
-
     model_name = agent.model if isinstance(agent.model, str) else str(agent.model)
     output_model: type[BaseModel] | None = None
     if settings.llm.structured_output != "json_schema" and _is_model(agent.output_type):
@@ -158,7 +169,7 @@ async def run_agent(
         t1 = time.monotonic()
         result = await Runner.run(
             final_agent, history + [{"role": "user", "content": FINALIZE_MESSAGE}],
-            context=ctx, max_turns=2, run_config=run_config,
+            context=ctx, max_turns=2, hooks=_HOOKS, run_config=run_config,
         )
         _record(ctx, model_name, result.context_wrapper, t1, ok=True, error="finalize_after_max_turns")
         return result.final_output
@@ -218,12 +229,15 @@ def _summary(output: Any) -> str:
 async def _attempts(ctx, subagent_id, agent, input, *, max_turns, run_config, on_max_turns, session,
                     output_model, model_name) -> Any:
     last_error: Exception | None = None
-    for attempt in range(2):
+    resumes = ctx.services.settings.llm.resume_attempts if session is None else 0
+    run_agent_obj, run_input, turns = agent, input, max_turns
+    attempt = 0
+    while attempt < 2:
         t0 = time.monotonic()
         try:
             result = await _stream(
-                ctx, subagent_id, agent, input,
-                max_turns=max_turns,
+                ctx, subagent_id, run_agent_obj, run_input,
+                max_turns=turns,
                 hooks=_HOOKS,
                 run_config=run_config,
                 error_handlers={"max_turns": on_max_turns},
@@ -234,15 +248,29 @@ async def _attempts(ctx, subagent_id, agent, input, *, max_turns, run_config, on
             _record(ctx, model_name, run_data.context_wrapper if run_data else None, t0, False, str(exc)[:500])
             ctx.emit("warning", f"{ctx.agent_label} produced invalid output (attempt {attempt + 1}): {exc}")
             last_error = exc
+            attempt += 1
+            run_agent_obj, run_input, turns = agent.clone(), input, max_turns
             continue
         except Exception as exc:
+            partial = getattr(exc, "partial_result", None)
             run_data = getattr(exc, "run_data", None)
-            _record(ctx, model_name, run_data.context_wrapper if run_data else None, t0, False, str(exc)[:500])
+            wrapper = partial.context_wrapper if partial is not None else (run_data.context_wrapper if run_data else None)
+            _record(ctx, model_name, wrapper, t0, False, f"{type(exc).__name__}: {exc}"[:500])
+            if resumes > 0 and partial is not None and is_transient(exc):
+                resumes -= 1
+                done = len(partial.new_items)
+                ctx.emit("warning", f"{ctx.agent_label}: {type(exc).__name__}: {exc}; resuming after "
+                                    f"{done} completed step(s)")
+                # A fresh clone: sandbox agents refuse reuse while the failed run may still hold them.
+                run_agent_obj = agent.clone()
+                run_input = partial.to_input_list()
+                turns = max(2, turns - (partial.current_turn or 0))
+                continue
             raise
         _record(ctx, model_name, result.context_wrapper, t0, ok=True)
         if output_model is None:
             return result.final_output
-        return await _parse_with_repair(ctx, agent, result, output_model, run_config, model_name)
+        return await _parse_with_repair(ctx, run_agent_obj, result, output_model, run_config, model_name)
     raise RuntimeError(f"{ctx.agent_label} failed after retry: {last_error}")
 
 
@@ -319,7 +347,7 @@ async def _parse_with_repair(ctx, agent, result, model: type[BaseModel], run_con
         fixer = agent.clone(model_settings=dataclasses.replace(agent.model_settings, tool_choice="none")) \
             if agent.tools else agent
         t1 = time.monotonic()
-        repaired = await Runner.run(fixer, history, context=ctx, max_turns=2, run_config=run_config)
+        repaired = await Runner.run(fixer, history, context=ctx, max_turns=2, hooks=_HOOKS, run_config=run_config)
         _record(ctx, model_name, repaired.context_wrapper, t1, ok=True, error="json_repair")
         text = str(repaired.final_output or "")
         history = repaired.to_input_list()

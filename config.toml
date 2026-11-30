@@ -29,7 +29,14 @@ structured_output = "json_object"
 # (Chat Completions) or `reasoning.effort` (Responses API). Supported values vary by provider.
 reasoning_effort = ""
 request_timeout_s = 120
+# HTTP-client retries for a request that fails before any response arrives.
 max_retries = 3
+# Runner-managed model retries (Agents SDK ModelRetrySettings): network errors, timeouts,
+# 408/409/429/5xx and provider retry-after hints, with exponential backoff. 0 = off.
+retry_attempts = 4
+# When a run still fails with a transient provider error (e.g. the connection drops while a
+# response is streaming), resume it from the steps it had completed, up to this many times.
+resume_attempts = 2
 
 [llm.role_models]
 # Per-role model overrides; empty string = use llm.model.
@@ -40,6 +47,7 @@ researcher = ""
 critic = ""
 verifier = ""
 synthesizer = ""
+editor = ""
 illustrator = ""
 copilot = ""
 
@@ -53,6 +61,7 @@ researcher = ""
 critic = ""
 verifier = ""
 synthesizer = ""
+editor = ""
 illustrator = ""
 copilot = ""
 
@@ -133,10 +142,11 @@ critic_max_turns = 4
 salvage_turns = 8
 verifier_max_turns = 12
 synthesizer_max_turns = 6
+# Report revisions: the editor agent first judges the reviewer's annotations / instructions and
+# applies local block edits itself (figures carried over, no illustrator run); only changes with a
+# report-wide effect go to a full synthesizer rewrite. false = always rewrite.
+light_revisions = true
 illustrator_max_turns = 24
-# Stop launching new research work once a case exceeds this many tokens (0 = unlimited).
-# Verification and synthesis always run so a (partial) report is still produced.
-max_case_tokens = 1_500_000
 # Per-agent-run tool budgets (web searches / page fetches).
 search_budget = { brief = 8, researcher = 10, verifier = 6, qa = 3 }
 fetch_budget = { brief = 6, researcher = 8, verifier = 5, qa = 3 }

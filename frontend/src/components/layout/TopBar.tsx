@@ -1,9 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CirclePause, CirclePlay, CircleStop, Settings, ShieldCheck } from "lucide-react";
+import { CirclePause, CirclePlay, CircleStop, Coins, Settings, ShieldCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { startCase } from "@/lib/live";
 import { useLiveCase, useUi } from "@/lib/store";
-import { cn, fmtTokens, RISK_STYLE, STATUS_LABEL } from "@/lib/utils";
+import { fmtTokens, RISK_STYLE, STATUS_LABEL } from "@/lib/utils";
 import { Badge, Button, Tip } from "../ui";
 
 export function TopBar() {
@@ -24,7 +24,6 @@ export function TopBar() {
 
   const waiting = !!st?.interrupt;
   const done = st?.status === "done";
-  const budgetPct = st ? Math.min(100, Math.round((st.total_tokens / Math.max(1, st.budget_tokens)) * 100)) : 0;
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel px-3">
@@ -42,13 +41,10 @@ export function TopBar() {
             <Badge className={RISK_STYLE[st.overall_risk]?.cls}>Risk: {RISK_STYLE[st.overall_risk]?.label}</Badge>
           )}
           <div className="ml-auto flex items-center gap-3">
-            <Tip content={`${st.total_tokens.toLocaleString()} of ${st.budget_tokens.toLocaleString()} tokens (case budget)`}>
-              <div className="flex items-center gap-2 text-[12px] text-ink-2">
-                <span className="tabular-nums">{fmtTokens(st.total_tokens)} / {fmtTokens(st.budget_tokens)}</span>
-                <div className="h-1.5 w-20 overflow-hidden rounded-full bg-line-2">
-                  <div className={cn("h-full rounded-full", budgetPct > 85 ? "bg-critical" : "bg-accent-2")}
-                       style={{ width: `${budgetPct}%` }} />
-                </div>
+            <Tip content={`${st.total_tokens.toLocaleString()} tokens used by this case (per agent: Overview)`}>
+              <div className="flex items-center gap-1.5 text-[12px] text-ink-2">
+                <Coins className="size-3.5 text-ink-3" />
+                <span className="tabular-nums">{fmtTokens(st.total_tokens)} tokens</span>
               </div>
             </Tip>
             {st.running ? (

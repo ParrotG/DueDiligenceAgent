@@ -14,6 +14,8 @@ The final draft's findings are persisted with status ``draft`` for the verifier.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from agents import Agent
 
 from ..llm import model_settings
@@ -129,15 +131,23 @@ def _critic_input(services, case_id: str, brief: ResearchBrief, task: ResearchTa
     return "\n".join(lines)
 
 
-async def _research_rounds(services, case_id, brief, task, ctx, critic_ctx, researcher, critic, sandbox):
-    """Researcher <-> critic loop. Returns ``(draft, review, rounds)``."""
+@dataclass
+class _Progress:
+    """Latest researcher draft / critic review; survives a failure in a later round."""
+
+    draft: SubReportDraft | None = None
+    review: CriticReview | None = None
+    rounds: int = 0
+
+
+async def _research_rounds(services, case_id, brief, task, ctx, critic_ctx, researcher, critic, sandbox,
+                           progress: _Progress) -> None:
+    """Researcher <-> critic loop; ``progress`` is updated after every agent run."""
     store = services.store
     wf = services.settings.workflow
     draft: SubReportDraft | None = None
     review: CriticReview | None = None
-    rounds = 0
     for round_no in range(1, wf.worker_max_rounds + 1):
-        rounds = round_no
         ctx.reset_budget()
         ctx.emit("stage", f"{task.id} round {round_no}: researching")
         if sandbox is not None:
@@ -150,10 +160,12 @@ async def _research_rounds(services, case_id, brief, task, ctx, critic_ctx, rese
         ev_map = {e.id: e for e in store.list_evidence(case_id)}
         for f in draft.findings:
             f.evidence_ids = [e for e in dict.fromkeys(f.evidence_ids) if e in ev_map]
+        progress.draft, progress.review, progress.rounds = draft, None, round_no
         review = await run_agent(
             critic_ctx, critic, _critic_input(services, case_id, brief, task, draft, ev_map),
             max_turns=wf.critic_max_turns,
         )
+        progress.review = review
         ctx.emit(
             "critic",
             f"{task.id} round {round_no}: coverage {review.coverage_score}/10, evidence "
@@ -162,7 +174,6 @@ async def _research_rounds(services, case_id, brief, task, ctx, critic_ctx, rese
         )
         if review.resolved:
             break
-    return draft, review, rounds
 
 
 async def run_task(services, case_id: str, brief: ResearchBrief, task: ResearchTask) -> SubReport:
@@ -174,23 +185,32 @@ async def run_task(services, case_id: str, brief: ResearchBrief, task: ResearchT
     critic = build_critic_agent(services.settings)
 
     # One sandbox (container) per research task, shared by all of its researcher rounds.
-    async with services.sandbox.open(
-        workspace_dir=services.settings.case_dir(case_id) / "workspaces" / task.id,
-        library_dir=services.library.library_dir(case_id),
-        on_warning=lambda msg: ctx.emit("warning", f"{task.id}: {msg}"),
-    ) as sandbox:
-        if sandbox is not None:
-            ctx.emit("sandbox", f"{task.id}: sandbox ready ({sandbox.backend})")
-        researcher = build_researcher_agent(services, sandbox)
-        draft, review, rounds = await _research_rounds(
-            services, case_id, brief, task, ctx, critic_ctx, researcher, critic, sandbox
-        )
+    progress = _Progress()
+    error: str | None = None
+    try:
+        async with services.sandbox.open(
+            workspace_dir=services.settings.case_dir(case_id) / "workspaces" / task.id,
+            library_dir=services.library.library_dir(case_id),
+            on_warning=lambda msg: ctx.emit("warning", f"{task.id}: {msg}"),
+        ) as sandbox:
+            if sandbox is not None:
+                ctx.emit("sandbox", f"{task.id}: sandbox ready ({sandbox.backend})")
+            researcher = build_researcher_agent(services, sandbox)
+            await _research_rounds(services, case_id, brief, task, ctx, critic_ctx, researcher, critic, sandbox,
+                                   progress)
+    except Exception as exc:
+        if progress.draft is None:
+            raise
+        # Keep what the completed rounds produced: the recorded evidence is already stored.
+        error = f"{type(exc).__name__}: {exc}"[:500]
+        ctx.emit("warning", f"{task.id}: {error}; keeping the round {progress.rounds} draft")
 
-    assert draft is not None and review is not None
+    draft, review, rounds = progress.draft, progress.review, progress.rounds
+    assert draft is not None
     store.delete_findings_for_task(case_id, task.id)
     finding_ids: list[str] = []
     dropped = 0
-    weak = set(review.weak_findings)
+    weak = set(review.weak_findings) if review else set()
     for i, f in enumerate(draft.findings):
         if not f.evidence_ids:
             dropped += 1
@@ -216,12 +236,14 @@ async def run_task(services, case_id: str, brief: ResearchBrief, task: ResearchT
         finding_ids=finding_ids,
         gaps=gaps,
         queries_tried=list(dict.fromkeys(draft.queries_tried + ctx.queries)),
-        resolved=review.resolved,
-        coverage_score=review.coverage_score,
-        evidence_quality=review.evidence_quality,
+        resolved=bool(review and review.resolved) and error is None,
+        coverage_score=review.coverage_score if review else 0,
+        evidence_quality=review.evidence_quality if review else "unreviewed",
         rounds=rounds,
-        critic_issues=review.issues,
+        critic_issues=review.issues if review else [],
     )
-    store.update_task(case_id, task.id, status="done", result=report, rounds=rounds)
-    ctx.emit("task_done", f"{task.id} done: {len(finding_ids)} findings, coverage {review.coverage_score}/10")
+    status = "done" if error is None else "partial"
+    store.update_task(case_id, task.id, status=status, result=report, rounds=rounds, error=error)
+    ctx.emit("task_done", f"{task.id} {status}: {len(finding_ids)} findings"
+             + (f", coverage {review.coverage_score}/10" if review else ""))
     return report

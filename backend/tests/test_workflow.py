@@ -90,8 +90,25 @@ async def test_human_in_the_loop_flow(services):
     assert out.interrupt.kind == "review_report" and out.interrupt.payload["version"] == 2
     assert [t["id"] for t in services.store.list_tasks(case_id)] == ["T1", "T2"]
 
+    # a local change: the editor edits the block itself, figures are carried over, no illustrator run
+    figs_v2 = services.store.list_figures(case_id, report_version=2, statuses=["selected"])
+    fake_model = services.model_provider.model
+    calls = len(fake_model.calls)
     out = await orch.advance(case_id, {"action": "revise", "instructions": "Shorter summary"})
-    assert out.interrupt.payload["version"] == 3 and "(rev)" in out.interrupt.payload["markdown"]
+    assert out.interrupt.payload["version"] == 3
+    v2, v3 = services.store.get_report(case_id, 2)[1], services.store.get_report(case_id, 3)[1]
+    assert v3.executive_summary.startswith("Edited text") and v3.executive_summary != v2.executive_summary
+    assert v3.sections == v2.sections and v3.key_risks == v2.key_risks and v3.title == v2.title
+    new_calls = fake_model.calls[calls:]
+    assert "editor" in new_calls and "synthesizer" not in new_calls and "illustrator" not in new_calls
+    figs_v3 = services.store.list_figures(case_id, report_version=3, statuses=["selected"])
+    assert [f.path for f in figs_v3] == [f.path for f in figs_v2]
+
+    # a report-wide change: the editor routes to the synthesizer
+    calls = len(fake_model.calls)
+    out = await orch.advance(case_id, {"action": "revise", "instructions": "REWRITE: restructure by theme"})
+    assert out.interrupt.payload["version"] == 4
+    assert {"editor", "synthesizer", "illustrator"} <= set(fake_model.calls[calls:])
 
     out = await orch.advance(case_id, {"action": "accept"})
     assert out.status == "done"

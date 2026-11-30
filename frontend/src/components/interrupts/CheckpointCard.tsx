@@ -288,7 +288,8 @@ function ReportReview({ caseId, payload, onSubmit }: { caseId: string; payload: 
       ) : (
         <div>
           <div className="mb-1 text-[12px] text-ink-2">
-            {mode === "revise" && <>The writer receives the {textNotes.length} open annotation(s) with their anchors, plus optional general instructions.</>}
+            {mode === "revise" && <>The editor receives the {textNotes.length} open annotation(s) with their anchors, plus optional
+              general instructions. Local changes are applied directly (figures kept); report-wide changes go to a full rewrite.</>}
             {mode === "figures" && <>The illustrator receives the {figNotes.length} figure annotation(s) plus optional feedback.</>}
             {mode === "research" && <>One research question per line. New tasks are planned, researched and integrated into a new version.</>}
             {mode === "rebrief" && <>Returns to scoping: research is redone. Use when the wrong entity or scope was investigated.</>}

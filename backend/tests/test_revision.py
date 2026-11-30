@@ -1,0 +1,181 @@
+"""Light revisions (block edits), transient-error resume, partial task results, live token usage."""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import openai
+import pytest
+from agents import Agent
+from agents.items import ModelResponse
+from agents.models.interface import Model, ModelProvider
+from agents.testing.model import assistant_message, function_call
+from agents.usage import Usage
+
+from diligence.report.blocks import apply_edits, markdown_units, parse_markdown, render_markdown, report_listing
+from diligence.roles.context import AgentContext
+from diligence.roles.runner import run_agent
+from diligence.roles.tools import BRIEF_TOOLS
+from diligence.schemas import BlockEdit, FigureRecord, FinalReport, KeyRisk, ReportSection, TimelineEntry
+
+from .fakes import stream_from_response
+
+
+def _report() -> FinalReport:
+    return FinalReport(
+        title="DD: Acme", subject="Acme", overall_risk="elevated",
+        executive_summary="First para [F1].\n\n- item one\n- item two [F2]\n\nLast para.",
+        key_risks=[KeyRisk(title="Low risk", severity="low", description="minor [F1]", finding_ids=["F1"]),
+                   KeyRisk(title="High risk", severity="high", description="major", finding_ids=[])],
+        sections=[ReportSection(heading="Legal", icon="gavel", body="### Litigation\nSuit filed [F2].\n\nOther.")],
+        timeline=[TimelineEntry(date="2020", event="Founded", finding_ids=["F1"])],
+        information_gaps=["private accounts"], excluded_notes="", figure_plan=[],
+    )
+
+
+def _edit(block, op="replace", text="", **kw) -> BlockEdit:
+    base = {"title": "", "severity": "", "date": "", "finding_ids": [], "annotation_ids": []}
+    return BlockEdit(block=block, op=op, text=text, **{**base, **kw})
+
+
+def test_markdown_round_trip_keeps_numbering():
+    text = _report().executive_summary + "\n\n## Sub\nUnder heading\n\n1. a\n2) b"
+    units = markdown_units(text)
+    assert [u.n for u in units] == [1, 2, 3, 4, 5, 6, 7]
+    again = markdown_units(render_markdown(parse_markdown(text)))
+    assert [(u.n, u.text) for u in again] == [(u.n, u.text) for u in units]
+
+
+def test_apply_edits_targets_blocks_and_keeps_the_rest():
+    rep = _report()
+    fig = FigureRecord(id="G3", case_id="c", kind="timeline", title="T", caption="old", section="timeline")
+    res = apply_edits(rep, [
+        _edit("exec.p3", text="item two, corrected [F2]."),
+        _edit("exec.p1", op="insert_after", text="Inserted para."),
+        _edit("risk.1", finding_ids=["F2", "F404"]),          # risk.1 = the HIGH risk (display order)
+        _edit("risk.2", op="delete"),
+        _edit("s1.p1", text="Suit dismissed [F2]."),
+        _edit("tl.1", op="insert_after", text="Listed", date="2021"),
+        _edit("gap.1", text="private accounts and tax filings"),
+        _edit("fig.G3", text="new caption"),
+        _edit("glance.1", text="x"),
+    ], [fig], allowed_findings={"F1", "F2"})
+    out = res.report
+    assert res.problems == ["glance.1: not an editable block"]
+    assert [u.text for u in markdown_units(out.executive_summary)] == [
+        "First para [F1].", "Inserted para.", "item one", "item two, corrected [F2].", "Last para."]
+    assert [(k.title, k.finding_ids) for k in out.key_risks] == [("High risk", ["F2"])]
+    assert out.sections[0].body.startswith("### Litigation\nSuit dismissed [F2].")
+    assert [(t.date, t.event) for t in out.timeline] == [("2020", "Founded"), ("2021", "Listed")]
+    assert out.information_gaps == ["private accounts and tax filings"]
+    assert res.captions == {"G3": "new caption"}
+    assert rep.key_risks[1].finding_ids == []          # the input report is not modified
+    assert out.title == rep.title and out.overall_risk == rep.overall_risk
+
+
+def test_listing_uses_display_order_for_risks():
+    rows = dict(report_listing(_report()))
+    assert rows["risk.1"].startswith("High risk") and "evidence: -" in rows["risk.1"]
+    assert rows["s1.p1"] == "Suit filed [F2]." and rows["exec.p2"] == "item one"
+
+
+# ---------------------------------------------------------------------------
+# Transient provider errors: resume from the completed steps
+# ---------------------------------------------------------------------------
+class FlakyModel(Model):
+    """Tool call, then a dropped connection (once), then the final answer."""
+
+    def __init__(self):
+        self.calls = 0
+        self.failed = False
+        self.inputs: list = []
+
+    async def get_response(self, **kw) -> ModelResponse:
+        self.calls += 1
+        self.inputs.append(kw["input"])
+        has_tool_output = any(isinstance(i, dict) and i.get("type") == "function_call_output" for i in kw["input"])
+        if not has_tool_output:
+            out = [function_call("search_library", {"query": "x", "limit": 2}, call_id="c1")]
+        else:
+            if not self.failed:
+                self.failed = True
+                raise openai.APIConnectionError(request=httpx.Request("POST", "http://llm.invalid"))
+            out = [assistant_message(json.dumps({"verdicts": []}))]
+        return ModelResponse(output=out, usage=Usage(requests=1, input_tokens=60, output_tokens=40,
+                                                     total_tokens=100), response_id=None)
+
+    def stream_response(self, *a, **k):
+        return stream_from_response(self, *a, **k)
+
+
+class FlakyProvider(ModelProvider):
+    def __init__(self):
+        self.model = FlakyModel()
+
+    def get_model(self, name):
+        return self.model
+
+
+async def test_transient_error_resumes_from_completed_steps(services):
+    from diligence import schemas
+
+    services.model_provider = FlakyProvider()
+    case_id = services.store.create_case("x")
+    pushed: list[int] = []
+    services.store.on_tokens = lambda cid, total: pushed.append(total)
+    ctx = AgentContext.for_role(services, case_id, role="verifier", stage="verifying")
+    agent = Agent[AgentContext](name="v", tools=list(BRIEF_TOOLS), output_type=schemas.VerificationBatch, model="m")
+    out = await run_agent(ctx, agent, "go", max_turns=6)
+    assert out == schemas.VerificationBatch(verdicts=[])
+    model = services.model_provider.model
+    assert model.calls == 3                       # tool call, failed call, resumed call
+    resumed_input = model.inputs[-1]
+    assert sum(1 for i in resumed_input if isinstance(i, dict) and i.get("type") == "function_call") == 1
+    assert any("resuming after" in e["message"] for e in services.store.list_events(case_id))
+    # tokens are counted per model response, as they happen
+    assert pushed == [100, 200] and services.store.get_case(case_id)["total_tokens"] == 200
+
+
+async def test_transient_error_without_resumes_fails(services):
+    from diligence import schemas
+
+    services.settings.llm.resume_attempts = 0
+    services.model_provider = FlakyProvider()
+    case_id = services.store.create_case("x")
+    ctx = AgentContext.for_role(services, case_id, role="verifier", stage="verifying")
+    agent = Agent[AgentContext](name="v", tools=list(BRIEF_TOOLS), output_type=schemas.VerificationBatch, model="m")
+    with pytest.raises(openai.APIConnectionError):
+        await run_agent(ctx, agent, "go", max_turns=6)
+
+
+# ---------------------------------------------------------------------------
+# A failing critic keeps the researcher's draft; failed tasks can be retried
+# ---------------------------------------------------------------------------
+async def test_partial_task_keeps_draft_and_can_be_retried(services):
+    from diligence.workflow.orchestrator import Orchestrator
+
+    model = services.model_provider.model
+    original = model._critic
+
+    def broken_critic(text, outs):
+        raise RuntimeError("critic crashed")
+
+    model._critic = broken_critic
+    orch = Orchestrator(services, auto=True, stop_after="research")
+    case_id = await orch.start("Due diligence on Acme Water")
+    await orch.advance(case_id)
+    tasks = services.store.list_tasks(case_id)
+    assert tasks and all(t["status"] == "partial" for t in tasks)
+    assert all("critic crashed" in t["error"] for t in tasks)
+    assert services.store.list_findings(case_id)         # the drafts' findings were kept
+
+    model._critic = original
+    ids = Orchestrator(services).requeue_tasks(case_id)
+    assert ids == [t["id"] for t in tasks]
+    assert {t["status"] for t in services.store.list_tasks(case_id)} == {"pending"}
+    out = await Orchestrator(services, auto=True).advance(case_id)
+    assert out.status == "done"
+    assert {t["status"] for t in services.store.list_tasks(case_id)} == {"done"}
+    with pytest.raises(ValueError):
+        Orchestrator(services).requeue_tasks(case_id)

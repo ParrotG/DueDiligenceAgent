@@ -47,6 +47,15 @@ export function reduce(c: LiveCase, ev: AnyEvent): LiveCase {
   switch (ev.type) {
     case "STATE_SNAPSHOT":
       return { ...c, state: ev.snapshot as CaseState };
+    case "STATE_DELTA": {
+      if (!c.state) return c;
+      const next: Record<string, unknown> = { ...c.state };
+      for (const op of (ev.delta ?? []) as { op: string; path: string; value?: unknown }[]) {
+        const key = op.path.split("/")[1];
+        if (key && !op.path.slice(1).includes("/") && (op.op === "replace" || op.op === "add")) next[key] = op.value;
+      }
+      return { ...c, state: next as unknown as CaseState };
+    }
     case "STEP_STARTED":
       return sub ? c : { ...c, step: ev.stepName };
     case "STEP_FINISHED":
@@ -250,6 +259,13 @@ export async function resumeCheckpoint(caseId: string, interruptId: number | str
   if (!conn) throw new Error("not connected to this case");
   const res = await conn.attach({ resume: [{ interruptId: String(interruptId), status: "resolved", payload }] });
   if (!res.ok && res.error) throw new Error(res.error);
+}
+
+/** Re-queue failed / partial / skipped research tasks and follow the resumed run. */
+export async function retryTasks(caseId: string) {
+  await api.control(caseId, "retry_tasks");
+  const conn = current?.caseId === caseId ? current : null;
+  if (conn) void conn.attach();
 }
 
 export async function startCase(caseId: string) {

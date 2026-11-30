@@ -178,7 +178,7 @@ async def run_illustration(services, case_id: str, version: int, report: FinalRe
             try:
                 selection = await run_agent(
                     ctx, agent, _input(services, case_id, version, report, standard, feedback),
-                    max_turns=services.settings.workflow.illustrator_max_turns, enforce_budget=False,
+                    max_turns=services.settings.workflow.illustrator_max_turns,
                     sandbox_config=sandbox.run_config() if sandbox is not None else None,
                     salvage_turns=0,
                 )

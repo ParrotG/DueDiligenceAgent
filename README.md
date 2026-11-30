@@ -39,6 +39,10 @@ Publisher ── Markdown + HTML (web review) + PDF (WeasyPrint), optional visua
    │
    ▼
 [HUMAN] accept / revise / redo figures / research more / go back to the brief
+   │ revise
+   ▼
+Editor ── local changes applied block by block (figures kept, straight to Publisher);
+          report-wide changes go back to the Synthesizer for a rewrite
 ```
 
 Key design points:
@@ -84,6 +88,10 @@ Key design points:
   official OpenAI Agents SDK integration (`ag-ui-openai-agents`); every agent run appears as a
   sub-agent with its streamed text, reasoning and tool calls. Reviewers annotate the report (text
   selections anchored to blocks) instead of editing it, and request revisions from the annotations.
+* **Resilient runs**: transient provider errors are retried (Agents SDK model retries) and an
+  interrupted run resumes from its completed steps; a research task that still fails keeps its
+  last draft (`partial`) and can be retried from the web UI. Token usage is recorded and shown
+  live per case and per agent (no budget cut-off).
 
 ## Tech stack
 
@@ -200,7 +208,7 @@ uv run diligence serve                     # http://localhost:8765 (single user,
 * **Right**: the open checkpoint (edit and confirm the brief, edit / drop / add plan tasks, accept
   or revise the report from annotations, redo figures, add research) and the case assistant, which
   answers from the case data and can act (answer a checkpoint, pause / resume) after your approval.
-* **Top bar**: run status, token budget, pause / cancel / resume; settings and system check.
+* **Top bar**: run status, live token usage, pause / cancel / resume; settings and system check.
 
 Runs continue in the background when the browser is closed; reopening the case catches up.
 

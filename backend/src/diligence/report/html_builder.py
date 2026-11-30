@@ -19,6 +19,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup, escape
 
 from . import icons, style
+from .blocks import heading_text, parse_markdown, risk_order
 from .bundle import ReportBundle
 from .charts import compact_number
 
@@ -31,7 +32,6 @@ DISCLAIMER = (
 )
 
 _INLINE = re.compile(r"(\*\*[^*]+\*\*|\*[^*\s][^*]*\*|\[F\d+\]|\[S\d+\]|`[^`]+`)")
-_LIST = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 
 
 def _luminance(hex_color: str) -> float:
@@ -75,29 +75,19 @@ class _Renderer:
         return Markup("".join(out))
 
     def markdown(self, text: str, prefix: str) -> Markup:
-        """Paragraphs, lists and sub-headings; each block gets ``data-block="<prefix>.p<n>"``."""
+        """Paragraphs, lists and sub-headings; each unit gets ``data-block="<prefix>.p<n>"``
+        (numbering shared with local edits, see :mod:`.blocks`)."""
         html: list[str] = []
-        n = 0
-        for block in re.split(r"\n\s*\n", (text or "").strip()):
-            lines = [ln for ln in block.splitlines() if ln.strip()]
-            if not lines:
+        for block in parse_markdown(text):
+            if block.kind == "list":
+                tag = "ol" if block.units and block.units[0].marker[:1].isdigit() else "ul"
+                items = "".join(f'<li data-block="{prefix}.p{u.n}">{self.rich(u.text)}</li>' for u in block.units)
+                html.append(f"<{tag}>{items}</{tag}>")
                 continue
-            if all(_LIST.match(ln) for ln in lines):
-                tag = "ol" if re.match(r"^\s*\d", lines[0]) else "ul"
-                items = []
-                for ln in lines:
-                    n += 1
-                    items.append(f'<li data-block="{prefix}.p{n}">{self.rich(_LIST.sub("", ln, count=1))}</li>')
-                html.append(f"<{tag}>{''.join(items)}</{tag}>")
-                continue
-            heading = re.match(r"^#{2,4}\s+(.*)", lines[0])
-            if heading:
-                html.append(f"<h3>{escape(heading.group(1).strip())}</h3>")
-                lines = lines[1:]
-                if not lines:
-                    continue
-            n += 1
-            html.append(f'<p data-block="{prefix}.p{n}">{self.rich(" ".join(ln.strip() for ln in lines))}</p>')
+            if block.heading:
+                html.append(f"<h3>{escape(heading_text(block.heading))}</h3>")
+            for u in block.units:
+                html.append(f'<p data-block="{prefix}.p{u.n}">{self.rich(u.text)}</p>')
         return Markup("".join(html))
 
 
@@ -185,8 +175,7 @@ def build_context(bundle: ReportBundle, *, report_dir: Path) -> dict:
     ctx["glance"] = ({**section("glance", "Subject at a glance", "building"), "rows": glance,
                       "sources": ", ".join(b.brief.source_ids) if b.brief else ""} if glance else None)
 
-    order = {"high": 0, "medium": 1, "low": 2}
-    risks = sorted(rep.key_risks, key=lambda x: order.get(x.severity, 3))
+    risks = [rep.key_risks[i] for i in risk_order(rep)]
     ctx["risks"] = ({**section("risks", "Key risks", "shield-exclamation-point"),
                      "rows": [{"k": k, "sev": _risk_style(style.SEVERITY_STYLE, k.severity, k.severity.title())}
                               for k in risks],

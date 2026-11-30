@@ -53,6 +53,7 @@ class RoleModels(BaseModel):
     critic: str = ""
     verifier: str = ""
     synthesizer: str = ""
+    editor: str = ""
     illustrator: str = ""
     copilot: str = ""
 
@@ -70,6 +71,7 @@ class RoleReasoningEffort(BaseModel):
     critic: ReasoningEffort = ""
     verifier: ReasoningEffort = ""
     synthesizer: ReasoningEffort = ""
+    editor: ReasoningEffort = ""
     illustrator: ReasoningEffort = ""
     copilot: ReasoningEffort = ""
 
@@ -108,6 +110,8 @@ class LLMSettings(BaseModel):
     temperature: float | None = None
     request_timeout_s: float = 120
     max_retries: int = 3
+    retry_attempts: int = 4
+    resume_attempts: int = 2
     role_models: RoleModels = Field(default_factory=RoleModels)
     # Thinking/reasoning effort for reasoning models ("" = provider default, parameter not sent).
     reasoning_effort: ReasoningEffort = ""
@@ -171,8 +175,8 @@ class WorkflowSettings(BaseModel):
     salvage_turns: int = 8
     verifier_max_turns: int = 12
     synthesizer_max_turns: int = 6
+    light_revisions: bool = True
     illustrator_max_turns: int = 24
-    max_case_tokens: int = 1_500_000
     dimensions: list[str] = Field(default_factory=list)
     search_budget: dict[str, int] = Field(
         default_factory=lambda: {"brief": 8, "researcher": 10, "verifier": 6, "qa": 3}

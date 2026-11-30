@@ -28,13 +28,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..render import render_brief, render_plan, render_report
+from ..report.blocks import apply_edits
 from ..report.publisher import publish
 from ..roles.brief import run_brief
 from ..roles.illustrator import run_illustration
 from ..roles.intake import classify_request
 from ..roles.planner import run_planner
-from ..roles.runner import BudgetExceeded
-from ..roles.synthesizer import run_synthesis
+from ..roles.editor import run_editor
+from ..roles.synthesizer import USABLE_STATUSES, clean_citations, run_synthesis
 from ..roles.verifier import run_verification
 from ..roles.worker import run_task
 from ..schemas import AnnotationRecord, IntakeDecision, ResearchBrief, ResearchTask
@@ -73,6 +74,11 @@ ACTIONS = {
     "approve_plan": ["approve", "revise"],
     "review_report": ["accept", "revise", "figures", "research", "rebrief"],
 }
+
+
+RETRYABLE_TASK_STATUSES = ("failed", "partial", "skipped")
+_AFTER_PLAN = (S.RESEARCHING, S.VERIFYING, S.SYNTHESIZING, S.ILLUSTRATING, S.PUBLISHING, S.AWAIT_REVIEW,
+               S.DONE, S.FAILED)
 
 
 class Orchestrator:
@@ -266,9 +272,6 @@ class Orchestrator:
             async with sem:
                 try:
                     await run_task(self.services, case_id, brief, task)
-                except BudgetExceeded as exc:
-                    self.store.update_task(case_id, task.id, status="skipped", error=str(exc))
-                    self._emit(case_id, "warning", f"{task.id} skipped: {exc}", stage="research")
                 except Exception as exc:
                     self.store.update_task(case_id, task.id, status="failed", error=f"{type(exc).__name__}: {exc}")
                     self._emit(case_id, "error", f"{task.id} failed: {type(exc).__name__}: {exc}", stage="research")
@@ -288,6 +291,10 @@ class Orchestrator:
         meta = self.store.get_meta(case_id)
         instructions = meta.get("revision_instructions", "")
         previous = self.store.latest_report(case_id)
+        if previous and meta.get("revision_light") and self.wf.light_revisions:
+            if await self._light_revision(case_id, previous, meta):
+                return None
+        self.store.update_meta(case_id, revision_light=None, revision_feedback=None, revision_annotations=None)
         self._emit(case_id, "stage", "writing report" + (" (revision)" if instructions else ""), stage="synthesizing")
         report = await run_synthesis(
             self.services, case_id, brief, instructions=instructions,
@@ -301,6 +308,58 @@ class Orchestrator:
         self.store.set_status(case_id, S.ILLUSTRATING)
         self._emit(case_id, "report_drafted", f"report v{version} drafted (overall risk: {report.overall_risk})",
                    stage="synthesizing")
+
+    async def _light_revision(self, case_id: str, previous: tuple, meta: dict[str, Any]) -> bool:
+        """Reviewer revision through the editor. True = done (new version, figures carried over);
+        False = the editor routed to a full rewrite (or failed) and the synthesizer takes over."""
+        old_version, report = previous[0], previous[1]
+        notes = [n for n in (self.store.get_annotation(case_id, i) for i in meta.get("revision_annotations") or [])
+                 if n is not None]
+        figures = self.store.list_figures(case_id, report_version=old_version, statuses=["selected"])
+        findings = self.store.list_findings(case_id, statuses=USABLE_STATUSES)
+        self._emit(case_id, "stage", f"revising report v{old_version}: editor reviewing the requested changes",
+                   stage="synthesizing")
+        try:
+            plan = await run_editor(self.services, case_id, report, old_version,
+                                    feedback=meta.get("revision_feedback") or "", notes=notes, figures=figures,
+                                    findings=findings, language=self.wf.report_language)
+        except Exception as exc:  # noqa: BLE001 - the full rewrite is the fallback
+            self._emit(case_id, "warning", f"editor failed ({type(exc).__name__}: {exc}); rewriting the report",
+                       stage="synthesizing")
+            return False
+        if plan.route != "edit" or not plan.edits:
+            self._emit(case_id, "stage", f"full rewrite: {plan.reason}", stage="synthesizing",
+                       data={"route": plan.route, "reason": plan.reason})
+            return False
+        result = apply_edits(report, plan.edits, figures, {f.id for f in findings})
+        if not result.applied:
+            self._emit(case_id, "warning", f"no edit could be applied ({'; '.join(result.problems)[:300]}); "
+                                           "rewriting the report", stage="synthesizing")
+            return False
+        removed = clean_citations(result.report, {f.id for f in findings})
+        markdown = render_report(self.store, case_id, result.report, old_version + 1)
+        version = self.store.save_report(case_id, result.report, markdown)
+        for fig in figures:  # same files, new records for the new version
+            if fig.id in result.dropped_figures:
+                continue
+            self.store.save_figure(fig.model_copy(update={
+                "id": self.store.next_id(case_id, "G"), "report_version": version,
+                "caption": result.captions.get(fig.id, fig.caption)}))
+        self.store.update_meta(case_id, revision_instructions=None, revision_light=None, revision_feedback=None,
+                               revision_annotations=None)
+        self._write_report_file(case_id, version, markdown)
+        self.store.set_status(case_id, S.PUBLISHING)
+        problems = result.problems + ([f"removed {removed} citation(s) to unknown findings"] if removed else [])
+        self._emit(case_id, "report_drafted",
+                   f"report v{version} revised in place ({len(result.applied)} edit(s)): {plan.summary}",
+                   stage="synthesizing",
+                   data={"route": "edit", "reason": plan.reason, "summary": plan.summary,
+                         "edits": [e.model_dump() for e in result.applied],
+                         "unresolved": [u.model_dump() for u in plan.unresolved], "problems": problems})
+        if plan.unresolved:
+            self._emit(case_id, "warning", "not handled by the edit: " + "; ".join(
+                f"{u.annotation_id}: {u.reason}" for u in plan.unresolved)[:600], stage="synthesizing")
+        return True
 
     async def _illustrate(self, case_id: str) -> None:
         version, report, _, _ = self.store.latest_report(case_id)
@@ -356,7 +415,9 @@ class Orchestrator:
         elif action == "revise":
             if not text:
                 raise ValueError("revise requires instructions")
-            self.store.update_meta(case_id, revision_instructions=text)
+            raw = (response.get("feedback") or response.get("instructions") or "").strip()
+            self.store.update_meta(case_id, revision_instructions=text, revision_light=True, revision_feedback=raw,
+                                   revision_annotations=[n.id for n in notes])
             self._submit_annotations(notes, version)
             self._resolve(case_id, response)
             self.store.set_status(case_id, S.SYNTHESIZING)
@@ -394,6 +455,31 @@ class Orchestrator:
             self._emit(case_id, "human", "returning to research brief", stage="review", data={"feedback": text})
         else:
             raise ValueError(f"unknown review action {action!r}; expected one of {ACTIONS['review_report']}")
+
+    # ---------------------------------------------------------------- task retry
+    def requeue_tasks(self, case_id: str) -> list[str]:
+        """Queue failed / partial / skipped research tasks again (web "Retry failed tasks").
+
+        The case returns to research; verification, writing and publishing follow as usual and
+        produce a new report version that integrates the new results. Archived sources and
+        recorded evidence are kept, so the re-run starts from the case library.
+        """
+        case = self.store.get_case(case_id)
+        if case is None or case["status"] not in _AFTER_PLAN:
+            raise ValueError("the research plan has not been approved yet")
+        ids = [t["id"] for t in self.store.list_tasks(case_id) if t["status"] in RETRYABLE_TASK_STATUSES]
+        if not ids:
+            raise ValueError("there are no failed, partial or skipped tasks")
+        for tid in ids:
+            self.store.update_task(case_id, tid, status="pending")
+        if self.store.latest_report(case_id):
+            self.store.update_meta(case_id, revision_instructions=(
+                f"Integrate the findings of the re-run research tasks ({', '.join(ids)})."))
+        self._resolve(case_id, {"action": "retry_tasks", "tasks": ids})
+        self.store.set_status(case_id, S.RESEARCHING)
+        self._emit(case_id, "human", f"retrying research task(s): {', '.join(ids)}", stage="research",
+                   data={"tasks": ids})
+        return ids
 
     # ---------------------------------------------------------------- annotations
     def _annotations_for(self, case_id: str, version: int, response: dict[str, Any]) -> list[AnnotationRecord]:

@@ -22,6 +22,7 @@ from agents import (
     set_default_openai_client,
     set_trace_processors,
 )
+from agents.retry import ModelRetrySettings, retry_policies
 from openai import AsyncOpenAI
 from openai.types.shared import Reasoning
 
@@ -79,6 +80,22 @@ def configure_llm(settings: Settings, trace_processors: list | None = None) -> A
     return client
 
 
+TRANSIENT_STATUSES = (408, 409, 429, 500, 502, 503, 504)
+
+
+def model_retry(attempts: int) -> ModelRetrySettings:
+    return ModelRetrySettings(
+        max_retries=attempts,
+        backoff={"initial_delay": 2.0, "max_delay": 30.0, "multiplier": 2.0, "jitter": True},
+        policy=retry_policies.any(
+            retry_policies.provider_suggested(),
+            retry_policies.retry_after(),
+            retry_policies.network_error(),
+            retry_policies.http_status(TRANSIENT_STATUSES),
+        ),
+    )
+
+
 def model_settings(settings: Settings, role: str = "", **overrides) -> ModelSettings:
     """Model settings for an agent role.
 
@@ -89,6 +106,8 @@ def model_settings(settings: Settings, role: str = "", **overrides) -> ModelSett
     * reasoning effort      -> ``llm.role_reasoning_effort.<role>`` or ``llm.reasoning_effort``
                                (Chat Completions: ``reasoning_effort``; Responses: ``reasoning.effort``)
     * provider extra fields -> ``llm.extra_body``
+    * transient-error retries -> ``llm.retry_attempts`` (runner-managed, streaming-safe: a stream
+                               is only retried before it has produced output)
     """
     llm = settings.llm
     kwargs: dict = {}
@@ -98,5 +117,7 @@ def model_settings(settings: Settings, role: str = "", **overrides) -> ModelSett
         kwargs["reasoning"] = Reasoning(effort=effort)
     if llm.extra_body:
         kwargs["extra_body"] = dict(llm.extra_body)
+    if llm.retry_attempts > 0:
+        kwargs["retry"] = model_retry(llm.retry_attempts)
     kwargs.update(overrides)
     return ModelSettings(**kwargs)

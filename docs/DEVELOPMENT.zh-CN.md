@@ -15,7 +15,7 @@
 | Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura/pypdf/Playwright 抓取、FTS5 文档库检索、证据/数据点记录、独立 Docker 沙箱中的 shell/python/文件读写、Matplotlib/Graphviz 制图、证据截图、Wikimedia 图片、HTML 模板 + WeasyPrint 出版（HTML/PDF） |
 | Learn | （待开发）学习门控代理：从用户反馈/工作过程提炼 skill/preference，经人工审核后注入提示词 |
 | 人机协作 | 状态机中的 interrupt 检查点：确认 Brief、审批计划、审阅报告（可修订/补充研究/退回 Brief） |
-| 负责任 AI | 证据链与引文校验、事实/指控区分、来源分级、免责声明、网页内容视为不可信数据、沙箱隔离与环境变量清理、预算上限、完整日志；图表只用已核验数据并可追溯（G#→D#→E#→S#）、防误导制图规则、图片许可证白名单与署名、默认排除人物图像、替代文本、AI 生成声明 |
+| 负责任 AI | 证据链与引文校验、事实/指控区分、来源分级、免责声明、网页内容视为不可信数据、沙箱隔离与环境变量清理、按角色的工具/回合预算、完整 token 记录与日志；图表只用已核验数据并可追溯（G#→D#→E#→S#）、防误导制图规则、图片许可证白名单与署名、默认排除人物图像、替代文本、AI 生成声明 |
 | Bonus | Agentic RAG（案件文档库）、可观测性（events/llm_runs/spans）、离线可复现测试、多模态视觉审阅（通用接口）、Word/PDF 报告；后续：评测集、MCP、高级护栏 |
 
 ## 2. 总体架构
@@ -28,7 +28,7 @@ CLI (Typer) ──────────────────────�
                    │  每个阶段调用一个/一组 agent（roles/*）
                    ▼
               run_agent (roles/runner.py): 统一运行包装
-                   │  usage 记录 / 事件 hook / 预算检查 / max_turns 兜底 / 输出错误重试
+                   │  实时 token 计数 / 事件 hook / 瞬时错误重试与续跑 / max_turns 兜底 / 输出错误重试
                    ▼
               OpenAI Agents SDK (Runner, Agent, SandboxAgent)
                    │ function tools (roles/tools.py)
@@ -52,7 +52,8 @@ new → briefing → await_brief_confirmation ─confirm→ planning → await_p
                     └─revise→ briefing            └─revise→ planning
 researching → verifying → synthesizing → illustrating → publishing → await_report_review
 await_report_review ─accept→ done（重新发布一次，文档状态改为 Reviewed）
-                    ─revise→ synthesizing（带修订指令和上一版报告）
+                    ─revise→ synthesizing：editor 先判断——局部修改直接改块 → publishing（沿用图表）；
+                             影响全文的修改 → synthesizer 重写（带修订指令和上一版报告）→ illustrating
                     ─figures→ illustrating（只重做图表，带审阅意见）
                     ─research→ planner 扩展新任务 → researching（只核查新增 draft findings）
                     ─rebrief→ 清空 tasks/findings（保留文档库和证据）→ briefing
@@ -64,6 +65,9 @@ await_report_review ─accept→ done（重新发布一次，文档状态改为 
 - `auto=True` 时自动通过所有检查点；`config.toml [workflow]` 中 `confirm_brief/approve_plan/review_report` 可单独关闭。
 - `stop_after ∈ {brief, plan, research, verify, report}` 用于分阶段调试。
 - `pause_check`：每个阶段开始前调用，返回 True 时在阶段边界暂停（网页的“暂停”按钮）。
+- `requeue_tasks(case_id)`：把 failed / partial / skipped 的研究任务重新置为 pending，案件回到 researching
+  （网页“Retry failed tasks”，`POST /control {"action":"retry_tasks"}`）。如有待处理检查点则一并关闭；已有报告时，
+  后续生成的新版本会整合重跑任务的结果。存档来源和证据保留，重跑时可直接复用。
 
 ### 3.1 HITL 协议（CLI 与 Web 共用）
 
@@ -90,6 +94,7 @@ interrupt 存于 `interrupts` 表（open/resolved，含 response），可审计�
 | `worker.py` | researcher + critic | Brief 摘要 + 任务 → `SubReportDraft` → `CriticReview`，最多 `worker_max_rounds` 轮 | researcher：全部研究工具（启用沙箱时为 `SandboxAgent`，另有 exec_command/run_python/文件读写工具） |
 | `verifier.py` | fact_checker | 关键 findings + 证据引文 → `VerificationBatch` | 研究工具（用于补充佐证） |
 | `synthesizer.py` | report_editor | 已核查 findings + 数据点 + 任务摘要(+修订指令) → `FinalReport`（含各节 Lucide 图标与 `figure_plan`） | 无 |
+| `editor.py` | revision_editor | 报告块清单（块 id + 当前文字）+ 批注 + 审阅意见 + 已核查 findings → `ReportEditPlan`（route = edit / rewrite，块级修改列表） | 无（单次调用） |
 | `illustrator.py` | illustrator | 报告提纲 + figure_plan + 标准图表 + 数据点 + 关键证据 → `FigureSelection` | `roles/report_tools.py`：make_chart、inspect_figure、capture_screenshot、find/add_reference_image（启用沙箱时另有 matplotlib 自由制图 + register_sandbox_figure） |
 | `qa.py` | case_qa | 追问 → 文本答案；`SQLiteSession` 记忆存于 sessions.db | library 优先，必要时联网 |
 
@@ -109,14 +114,24 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
 3. Worker 落库时丢弃不存在的证据 id，以及没有证据的 finding。
 4. Verifier 先做确定性复核（无 LLM），再把关键 finding（高重要性/风险标记/指控）交给 LLM 判定 supported/partial/unsupported/contradicted；
    一般 finding 自动接受，但仅有低等级来源时置信度降为 low。
-5. Synthesizer 只能引用 supported/partial 的 finding；`_clean_citations` 删除未知引用；`render.py` 生成证据索引和来源列表。
+5. Synthesizer / editor 只能引用 supported/partial 的 finding；`clean_citations` 删除未知引用；`render.py` 生成证据索引和来源列表。
 
 来源分级（`web/source_tier.py`）：official > major_media > reference > other，是透明的启发式规则，可按需扩充域名表。
 
 ## 5. 运行包装 `run_agent`
 
-- 每次运行写入 `llm_runs`（requests、tokens、耗时、成败），并累加 `cases.total_tokens`。
-- `max_case_tokens` 超限时，新的研究任务抛 `BudgetExceeded`（任务标记为 skipped）。核查与综合不受此限制，保证仍能产出部分报告。
+- Token 只记录、不设上限：`ToolEventHooks.on_llm_end` 在每次模型响应后把用量累加到 `cases.total_tokens`；
+  `CaseStore.on_tokens` 回调由 `LiveHub.publish_tokens` 推送 AG-UI `STATE_DELTA`（JSON Patch `replace /total_tokens`），
+  网页实时更新。视觉调用和案件助手也走 `add_tokens`，同样实时推送。每次运行结束后另写一行 `llm_runs` 明细
+  （requests、tokens、耗时、成败），按 agent 汇总显示在概览页。
+- 瞬时错误分两层处理：
+  1. `llm.model_settings` 为所有角色设置 SDK 官方的 `ModelSettings.retry`（`ModelRetrySettings`：网络错误/超时、
+     408/409/429/5xx、服务端 retry-after，指数退避，次数 `llm.retry_attempts`）。SDK 只在流还没有输出时重试，不会重放已输出的内容。
+  2. 仍然失败且属于瞬时错误（`openai.APIConnectionError`/`RateLimitError`/`InternalServerError`、`httpx.TransportError`，
+     例如流式响应中途断线）时，`_stream` 把部分结果挂在异常上，`_attempts` 用 `to_input_list()`（已完成的步骤和工具结果）
+     在 agent 的新副本上续跑，剩余回合数相应扣减，最多 `llm.resume_attempts` 次；使用 session 的运行（QA）不续跑。
+- Worker 的每一轮把最新草稿和 critic 评审记在进度对象里。之后的某次运行失败时（critic 或第二轮），只要已有草稿，
+  就落库其中有证据的 finding，任务状态为 `partial`（错误写入 `tasks.error`），不再整任务丢弃。
 - 达到 `max_turns` 时由 `error_handlers["max_turns"]` 兜底：以 `tool_choice="none"` 追加一轮，强制基于已有信息输出结构化结果。
 - `ModelBehaviorError`（输出格式错误）自动重试一次。
 - `ToolEventHooks` 把每次工具调用写成 `tool_call` 事件（持久化，CLI 实时显示，网页事件日志）。
@@ -289,7 +304,7 @@ synthesizer 在提示词中拿到推荐图标列表，无效名称由 `icons.res
 - `off`：只做确定性检查。
 
 视觉模型默认继承 `[llm]` 的端点、模型和 key；单独配置时 key 放在 `.env.local` 的 `DILIGENCE_LLM__VISION__API_KEY`。
-所有图片在上传前缩放（`max_image_px`）并重新编码；图片中的文字视为不可信数据。视觉调用计入 `llm_runs`（agent=`vision`）和案件 token 预算。
+所有图片在上传前缩放（`max_image_px`）并重新编码；图片中的文字视为不可信数据。视觉调用计入 `llm_runs`（agent=`vision`）和案件 token 总量。
 `diligence check` 会发送一张合成测试图（数字 47 + 蓝色方块）检测视觉能力。
 
 用途：图表自审（inspect_figure）、参考图片审核（相关性、是否含可识别人物、水印）、PDF 版面检查（`report.layout_review_pages`）。
@@ -371,15 +386,24 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 - 前端在同源 iframe 中显示报告 HTML：选中文字（必须在同一个块内）或点击段落后添加批注，类型为
   factual_error / wording / missing / remove / figure / question / other；高亮使用 CSS Custom Highlight API，不修改报告 DOM。
 - 服务端校验块 id 存在且引文确实出现在块文本中（忽略空白差异）。
-- 修订时批注按 `[N#] 类型 at 块 (节标题) on "引文": 意见` 的格式交给 synthesizer。
-  提示词要求：逐条处理批注；没有被批注或指令涉及的章节，措辞保持不变；仍然成立的 [F#] 引用不得删除。
+- 修订（`revise`）先交给 editor（`roles/editor.py`，`workflow.light_revisions = true` 时）。它看到报告的全部块
+  （块 id + 当前文字，风险和时间线带 evidence 列表）、批注、审阅意见和已核查 findings，自行判断走哪条路：
+  - `edit`：局部修改（改写、纠错、删减、增补段落/列表项/风险/时间线/信息缺口、修正风险或时间线的 finding_ids、
+    改图注或删图）。修改由 `report/blocks.py::apply_edits` 按块确定性地写回 `FinalReport` 的副本，
+    未修改的块逐字不变；之后清理引用、保存新版本、把上一版选中的图表复制成新版本的记录（同一文件，图注按修改更新），
+    直接进入 publishing，不再运行 synthesizer 和 illustrator。处理不了的批注（需要新研究、提问）列入 unresolved，记为 warning 事件。
+  - `rewrite`：修改影响全文（总体风险评级或主要结论、章节增删重组、全文语气/篇幅/语言）时，交给 synthesizer 重写
+    （批注按 `[N#] 类型 at 块 (节标题) on "引文": 意见` 的格式附在修订指令后），之后照常重做图表。
+    editor 调用失败或没有任何修改能成功应用时也回退到重写。
+- 块编号由 `report/blocks.py` 统一定义，HTML 渲染（`html_builder`）和 `apply_edits` 共用同一个 Markdown 分块函数，
+  `risk.N` 按显示顺序（按严重程度稳定排序）对应。`research` 动作和任务重试带来新 findings，始终走 synthesizer 重写。
 - 新版本生成后，旧版本中已提交的批注出现在“Check in this version”中，由审阅者确认后标记为 resolved。
 - 版本对比 `GET /reports/diff?a=&b=`：按块比较，并给出词级差异；图表块按出现顺序对齐（每个版本的 G# 编号不同）。
 
 ### 10.5 运行时设置
 
 - 优先级：初始化参数 > 环境变量 > `.env.local` > `data/settings.override.toml`（网页写入）> `config.toml` > 代码默认值。
-- 只有白名单内的非敏感字段可以在网页上修改（`settings_api.FIELDS`）：模型与思考强度（含各角色）、视觉、检查点开关与预算、检索、报告、沙箱、助手回合数。
+- 只有白名单内的非敏感字段可以在网页上修改（`settings_api.FIELDS`）：模型与思考强度（含各角色）、视觉、检查点开关、轻量修订开关、各角色回合数、检索、报告、沙箱、助手回合数。
   API key 在网页上不可读也不可写，只显示“已配置/缺失”。
 - 保存前先校验（构造 `Settings()`，失败时回滚文件）；保存后调用 `Services.reconfigure` 立即生效。有案件正在运行时拒绝修改（409）。
 
@@ -389,7 +413,7 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 |---|---|
 | `lib/live.ts` | 工作流连接：`HttpAgent` 附着、reducer（把 AG-UI 事件整理成 subagent 卡片、事件列表、状态）、断线重连、空闲时轮询、`resumeCheckpoint` |
 | `lib/store.ts` | zustand：当前案件、标签页、选中内容（focus，同时作为助手上下文）、实时状态 |
-| `components/layout/*` | 顶栏（状态、预算、暂停/取消/继续）、左栏（案件与报告下载）、主栏标签、右栏 |
+| `components/layout/*` | 顶栏（状态、实时 token 用量、暂停/取消/继续）、左栏（案件与报告下载）、主栏标签、右栏 |
 | `components/interrupts/CheckpointCard.tsx` | 三种检查点表单（brief 可直接编辑；plan 可编辑/删减/新增任务；报告审阅的各个动作） |
 | `components/CopilotPanel.tsx` | 助手对话、工具调用展开、审批卡片 |
 | `views/*` | 概览、过程（agent 卡片 / 事件日志）、计划、证据库（+ 抽屉：证据链图、原文高亮、人工判定）、图表、报告审阅、版本对比 |
@@ -401,11 +425,11 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 
 常用参数：
 
-- `[llm]`：`base_url`、`model`、`api`（`chat_completions` 兼容任意 OpenAI 兼容端点；`responses` 仅限官方）、`temperature`（推理模型请留空）、`[llm.role_models]`。
+- `[llm]`：`base_url`、`model`、`api`（`chat_completions` 兼容任意 OpenAI 兼容端点；`responses` 仅限官方）、`temperature`（推理模型请留空）、`max_retries`（HTTP 客户端重试）、`retry_attempts`（SDK 模型重试）、`resume_attempts`（断线续跑次数）、`[llm.role_models]`（含 `editor`）。
   - `structured_output`：`json_schema` 使用原生 `response_format=json_schema`；`json_object` / `prompt` 把 JSON Schema 写进提示词，由 `run_agent` 本地解析和校验，失败时把错误发回模型重写，最多 2 次（DeepSeek 等不支持 json_schema 的服务用这两种）。
   - `reasoning_effort` 与 `[llm.role_reasoning_effort]`：思考强度，取值 none/minimal/low/medium/high/xhigh/max，`""` 表示不发送该参数（使用服务端默认）。Chat Completions 下作为 `reasoning_effort` 发送，Responses 下作为 `reasoning.effort` 发送。角色级设置优先于全局设置。实现在 `llm.model_settings(settings, role)`。
   - `[llm.extra_body]`：厂商特有字段，原样合并进请求体，例如思考开关。
-- `[workflow]`：检查点开关、各角色 `max_turns`、`max_tasks`、`max_parallel_workers`、`worker_max_rounds`、`max_case_tokens`、
+- `[workflow]`：检查点开关、各角色 `max_turns`、`max_tasks`、`max_parallel_workers`、`worker_max_rounds`、`light_revisions`、
   `search_budget`/`fetch_budget`（按角色设置单次运行的工具预算）、`dimensions`（规划维度）、`report_language`。
 - `[llm.vision]`：见 9.4；`[report]`：输出格式（md/html/pdf）、纸张大小、是否运行 illustrator、图表/证据图/参考图/沙箱自由制图数量上限、许可证白名单、版面检查页数。
 - `[api]`：Web 服务的 host/port、助手最大回合数、前端构建目录。
@@ -428,7 +452,10 @@ cd backend && uv run pytest -q
   - 没有证据的 finding 会被丢弃；
   - 报告中的虚假引用会被删除；
   - Critic 会强制第二轮。
-- `test_workflow.py`：自动全流程、HITL 全流程（选择歧义实体、删减任务、补充研究、修订、接受）、`stop_after` 与 `resume`。
+- `test_workflow.py`：自动全流程、HITL 全流程（选择歧义实体、删减任务、补充研究、局部修订走 editor 且沿用图表、
+  全文修订走 synthesizer、接受）、`stop_after` 与 `resume`。
+- `test_revision.py`：块解析往返一致、`apply_edits`（按显示顺序定位风险、插入/删除/替换、非法块、未修改字段保持不变）、
+  断线后从已完成步骤续跑（并验证 token 按响应实时累加）、关闭续跑时直接失败、critic 失败时保留草稿（partial）与重试任务。
 - `test_runner.py`：所有 `output_type` 和工具 schema 都兼容 strict JSON schema；验证 max_turns 兜底。
 - `test_cli.py`：用模拟键盘输入驱动交互式 CLI。
 - `test_units.py`：引文定位、存储、规划归一化、来源分级、HTTP 抓取（respx）与安全拦截。
@@ -449,7 +476,7 @@ cd backend && uv run pytest -q
 | P0 | 真实模型联调 | 填好 key/model 后逐段运行，按实际行为调提示词与预算 |
 | P1 | 学习门控（Learning Gate） | 监听 `events`/`interrupts`（用户修订、拒绝、反复纠正、成功检索路径）→ 先用规则触发，再由 LLM 起草 `learnings` 提案 → 用户同意/拒绝/修改 → 按 scope 注入 `build_instructions(extra=…)` |
 | P1 | 评测 | 黄金实体集（有已知风险事件的公司与"干净"的公司），指标包括实体识别、已知风险召回、引文精确率、unsupported 比例、token 用量与耗时 |
-| P2 | 前端增强 | 学习收件箱、trace 浏览、按案件设置预算、暗色主题 |
+| P2 | 前端增强 | 学习收件箱、trace 浏览、暗色主题 |
 | P2 | 护栏增强 / MCP | 注入检测、PII 脱敏；把结构化公开数据源（GLEIF、SEC EDGAR、Wikidata）封装成 MCP server |
 
 ## 14. 已知限制
