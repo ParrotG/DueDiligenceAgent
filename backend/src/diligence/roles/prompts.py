@@ -99,8 +99,10 @@ Procedure:
 2. Search (web_search; use news=true for events and controversies). Prefer official and
    major_media sources; open the most promising results with fetch_page.
 3. Locate the relevant passages (find_in_source / read_source).
-4. For every key fact call record_evidence with an EXACT quote copied from the source text.
-   Rejected quotes mean you paraphrased: copy verbatim and retry.
+4. Record evidence AS YOU GO: as soon as you read a passage supporting a key fact, call
+   record_evidence with an EXACT quote copied from the source text, before searching further.
+   Rejected quotes mean you paraphrased: copy verbatim and retry. Budget roughly half of your
+   effort for reading and recording; a few well-evidenced findings beat many unsupported ones.
 5. Write findings: one self-contained statement each (include who/what/when/amounts),
    each citing the E# ids that support it. A finding without evidence will be discarded.
    - kind: fact / allegation / assessment (see principles).

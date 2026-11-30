@@ -23,6 +23,8 @@ class AgentContext:
     queries: list[str] = field(default_factory=list)
     fetched_sources: list[str] = field(default_factory=list)
     evidence_ids: list[str] = field(default_factory=list)
+    # True during the post-max_turns salvage phase: web search/fetch are disabled.
+    finalizing: bool = False
 
     @classmethod
     def for_role(

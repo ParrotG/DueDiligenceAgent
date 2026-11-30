@@ -137,6 +137,7 @@ class WorkflowSettings(BaseModel):
     worker_max_rounds: int = 2
     researcher_max_turns: int = 24
     critic_max_turns: int = 4
+    salvage_turns: int = 8
     verifier_max_turns: int = 12
     synthesizer_max_turns: int = 6
     max_case_tokens: int = 1_500_000
@@ -151,8 +152,11 @@ class WorkflowSettings(BaseModel):
 
 class SandboxSettings(BaseModel):
     backend: Literal["none", "unix_local", "docker"] = "none"
-    docker_image: str = "python:3.12-slim"
+    docker_image: str = "diligencebrief-sandbox:latest"
     docker_network: Literal["none", "default"] = "none"
+    docker_memory: str = "1g"
+    docker_cpus: float = 1.0
+    docker_pids_limit: int = 256
     exec_timeout_s: float = 60
 
 

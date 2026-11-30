@@ -104,6 +104,7 @@ async def run_verification(services, case_id: str, brief: ResearchBrief) -> dict
                 result: VerificationBatch = await run_agent(
                     ctx, agent, _batch_input(services, case_id, brief, batch),
                     max_turns=services.settings.workflow.verifier_max_turns, enforce_budget=False,
+                    salvage_turns=services.settings.workflow.salvage_turns,
                 )
             except Exception as exc:
                 ctx.emit("error", f"verifier batch V{n} failed: {exc}")

@@ -12,7 +12,7 @@
 |---|---|
 | Perceive（提示/上下文工程、降幻觉） | 共享原则提示词 `roles/prompts.py`；Brief 阶段扩展别名/控制结构作为后续上下文；按角色裁剪上下文（`brief_digest`）；证据必须为原文引文并机器校验 |
 | Reason（意图分类/路由、任务分解） | Intake 路由（`roles/intake.py`）；Planner 分解子问题（`roles/planner.py`）；Researcher⇄Critic 反思循环 |
-| Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura/pypdf/Playwright 抓取、FTS5 文档库检索、证据记录、沙箱 shell |
+| Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura/pypdf/Playwright 抓取、FTS5 文档库检索、证据记录、独立 Docker 沙箱中的 shell/python/文件读写 |
 | Learn | （待开发）学习门控代理：从用户反馈/工作过程提炼 skill/preference，经人工审核后注入提示词 |
 | 人机协作 | 状态机中的 interrupt 检查点：确认 Brief、审批计划、审阅报告（可修订/补充研究/退回 Brief） |
 | 负责任 AI | 证据链与引文校验、事实/指控区分、来源分级、免责声明、网页内容视为不可信数据、沙箱隔离与环境变量清理、预算上限、完整日志 |
@@ -30,7 +30,7 @@ CLI (Typer) ──► Orchestrator (workflow/orchestrator.py, 持久化状态机
               OpenAI Agents SDK (Runner, Agent, SandboxAgent)
                    │ function tools (roles/tools.py)
                    ▼
-  web/ (search, fetch)   storage/ (CaseStore, DocumentLibrary)   sandbox.py
+  web/ (search, fetch)   storage/ (CaseStore, DocumentLibrary)   sandbox/ (Docker 容器)
                    ▼
   SQLite: data/cases.db (业务)   data/sessions.db (对话记忆)   data/cases/<id>/ (文档库、报告、工作区)
 ```
@@ -77,7 +77,7 @@ interrupt 存于 `interrupts` 表（open/resolved，含 response），可审计�
 | `intake.py` | intake_router | 用户消息 → `IntakeDecision` | 无 |
 | `brief.py` | brief_analyst | 请求+intake(+反馈+上一版) → `ResearchBrief` | search/fetch/read/find/search_library |
 | `planner.py` | research_planner | Brief(+备注/追加问题/已有任务) → `ResearchPlan` | 无；`_normalise_plan` 统一编号、去重、按优先级截断 |
-| `worker.py` | researcher + critic | Brief 摘要 + 任务 → `SubReportDraft` → `CriticReview`，最多 `worker_max_rounds` 轮 | researcher：全部研究工具（启用沙箱时为 `SandboxAgent`，多一个 `exec_command`） |
+| `worker.py` | researcher + critic | Brief 摘要 + 任务 → `SubReportDraft` → `CriticReview`，最多 `worker_max_rounds` 轮 | researcher：全部研究工具（启用沙箱时为 `SandboxAgent`，另有 exec_command/run_python/文件读写工具） |
 | `verifier.py` | fact_checker | 关键 findings + 证据引文 → `VerificationBatch` | 研究工具（用于补充佐证） |
 | `synthesizer.py` | report_editor | 已核查 findings + 任务摘要(+修订指令) → `FinalReport` | 无 |
 | `qa.py` | case_qa | 追问 → 文本答案；`SQLiteSession` 记忆存于 sessions.db | library 优先，必要时联网 |
@@ -126,7 +126,7 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
 
 对话记忆单独存于 `sessions.db`（SDK `SQLiteSession`），只通过 `case_id` 与业务库关联，实现两者解耦。
 
-文件布局：`data/cases/<case_id>/library/S#.txt|json`、`reports/report_vN.md`、`workspaces/<task>/`（unix_local 沙箱）；
+文件布局：`data/cases/<case_id>/library/S#.txt|json`、`reports/report_vN.md`、`workspaces/<task>/`（沙箱工作区：unix_local 下实时写入，docker 下在任务结束后导出）；
 `data/cache/fetch/` 是抓取缓存（TTL 见配置）。
 
 ## 7. Web 工具层（`web/`）
@@ -138,19 +138,72 @@ Source(S#, 存档全文+元数据+来源分级) ─► Evidence(E#, 原文引文
   `domain_user_agents` 用于按域名覆盖 UA（SEC 要求 UA 中包含联系方式）。
 - Playwright 只在需要时启动，整个进程共享一个浏览器实例；启动失败后本次进程内不再尝试。
 
-## 8. 执行沙箱（`sandbox.py`）
+## 8. 执行沙箱与容器化（`sandbox/`、`docker-compose.yml`）
+
+### 8.1 沙箱
 
 `[sandbox] backend`：
 
-- `none`（默认）：不启用。
-- `unix_local`：SDK `UnixLocalSandboxClient(inherit_host_environment=False)`，工作区为 `data/cases/<id>/workspaces/<task>/`，
-  其中 `library/` 是文档库快照，`work/` 供 agent 写文件。**没有 OS 级隔离，仅用于开发。**
-  已验证：shell 中看不到宿主机的 API key。
-- `docker`：SDK `DockerSandboxClient`，每次运行创建独立容器，默认 `network_mode=none`。
-  需要宿主机提供 Docker（WSL 下需开启 Docker Desktop 的 WSL integration）。**此模式尚未在本机验证。**
-  后端将来跑在 compose 中时，需要挂载 `/var/run/docker.sock`，并注意文档库路径要与宿主机一致。
-- 只启用 `Shell` capability（`exec_command`），因为 `apply_patch` 依赖 Responses API。
-- SDK 只允许物化 cwd 下或已授权的宿主目录，因此代码为文档库添加了只读的 `SandboxPathGrant`。
+| 值 | 说明 |
+|---|---|
+| `docker`（默认） | 每个研究任务一个独立容器，该任务的多轮 researcher 共用。镜像为 `diligencebrief-sandbox`（`sandbox/Dockerfile`）。 |
+| `unix_local` | 在宿主机目录中执行，环境变量已清空，但**没有 OS 级隔离**，仅供开发使用。 |
+| `none` | 不启用沙箱。 |
+
+沙箱启动失败（Docker 不可用、镜像缺失）时，`SandboxProvider.open` 返回 `None`，researcher 退回无沙箱模式继续运行，同时记录 warning 事件。
+
+模块组成：
+
+- `sandbox/docker_client.py::HardenedDockerSandboxClient`：继承 SDK 的 `DockerSandboxClient`，重写 `_create_container`，加入以下设置：
+  - 资源限制：`mem_limit`（`docker_memory`）、`nano_cpus`（`docker_cpus`）、`pids_limit`；
+  - 安全设置：`no-new-privileges`，`cap_drop ALL` 后只加回少量必要权限，默认 `network_mode=none`；
+  - 不会自动拉取镜像，镜像缺失时给出构建提示。
+- `sandbox/tools.py::WorkspaceTools`（SDK `Capability`）：提供 `run_python`、`read_file`、`write_file`、`list_files`、`sync_library`。再加上 SDK `Shell` capability 提供的 `exec_command`，共 6 个工具。
+  - 所有路径都相对于工作区根目录；越界路径（`../`、绝对路径）由 SDK 拒绝。
+  - `library/` 按策略只读，写入请求会被拒绝。
+  - 没有使用 SDK 的 `Filesystem` capability，因为它的 `apply_patch` 依赖 Responses API。
+- `sandbox/provider.py`：
+  - `SandboxProvider.open()` 是一个异步上下文管理器，负责创建并启动 session，退出时导出 `work/`，然后删除容器。
+  - `AgentSandbox.run_config()` 返回 `SandboxRunConfig(session=…)`，SDK 不会接管这个 session 的生命周期。
+  - `build_agent()` 生成带有上述 capability 的 `SandboxAgent`。
+- 工作区布局：`/workspace/library/`（启动时复制的文档库快照，之后由 `sync_library` 增量同步）和 `/workspace/work/`。
+  文档库是通过容器内进程复制进去的，不是 bind mount，因此后端运行在 compose 中时也能正常工作。
+  SDK 只允许复制 cwd 之下或已授权的目录，所以代码为文档库添加了只读的 `SandboxPathGrant`（不带 `host_path`，因此不会触发 bind mount）。
+- Worker 集成（`roles/worker.py::run_task`）：每个任务打开一个沙箱，每轮研究开始前执行一次 `sync_library`。
+- 自检命令：`diligence sandbox-test [--llm]`，检查用户、网络、内存/进程数限制、环境变量中是否有密钥、文档库同步，以及工作区导出。
+
+### 8.2 Docker Compose
+
+| 文件 | 作用 |
+|---|---|
+| `backend/Dockerfile` | 基于 python:3.12-slim，用 uv 安装依赖并安装 Playwright Chromium（需要 `libatomic1`）；`ENTRYPOINT ["diligence"]` |
+| `sandbox/Dockerfile` | 预装 pandas、numpy、pypdf、bs4、rapidfuzz、ripgrep、jq、poppler-utils，以非 root 用户 `sandbox`（UID 1000）运行 |
+| `docker-compose.yml` | 见下 |
+| `scripts/compose-env.sh` | 生成 compose 用的 `.env`：`HOST_UID`、`HOST_GID`、`DOCKER_GID` |
+
+`docker-compose.yml` 包含两个服务：
+
+- `sandbox`：只用于构建镜像。运行时打印一行后退出；`backend` 通过 `depends_on: service_completed_successfully` 依赖它，从而保证镜像已就绪。
+- `backend`：
+  - 挂载 `config.toml`（只读）、`./data` 和 `/var/run/docker.sock`；
+  - 通过 `env_file` 读取 `.env.local`；
+  - 以宿主机 UID/GID 运行，并加入 docker.sock 所属的组（`group_add`），这样宿主机 CLI 和容器可以共用 `./data`。
+
+注意事项：
+
+- 挂载 docker.sock 相当于赋予宿主机 root 权限，只能运行可信的后端代码。
+- 将来增加 API 服务时，在 `backend` 服务上改 `command`，或新增一个 `api` 服务，并开放端口。
+
+### 8.3 回合用尽时的证据补救
+
+实测发现：researcher 可能把所有回合都花在搜索上而不记录证据，结果所有 finding 都因为没有证据被丢弃。现在有三层对策：
+
+1. **提示词**：要求边读边记录证据（`RESEARCHER` 第 4 步）。
+2. **工具提醒**（`roles/tools.py::_evidence_nudge`）：researcher 或 verifier 搜索/抓取 ≥3 次仍没有证据时，在工具结果末尾附加提醒。
+3. **补救阶段**（`run_agent(..., salvage_turns=N)`，对应配置 `workflow.salvage_turns`）：
+   - 达到 `max_turns` 后，设置 `ctx.finalizing=True`。此时 `web_search` / `fetch_page` 直接返回禁用提示，agent 只能补记证据后输出结果。
+   - 补救阶段如果也用尽回合，再退到 `tool_choice="none"` 强制输出。
+   - 补救阶段使用 `agent.clone()`，因为 SandboxAgent 禁止同一个实例同时参与两个 run。
 
 ## 9. 配置
 
@@ -200,12 +253,12 @@ cd backend && uv run pytest -q
 | P1 | 评测 | 黄金实体集（有已知风险事件的公司与"干净"的公司），指标包括实体识别、已知风险召回、引文精确率、unsupported 比例、token 用量与耗时 |
 | P1 | FastAPI + SSE | 直接包装 `Orchestrator.start/advance`；`EventBus.subscribe` 推流；interrupt 协议见 3.1 |
 | P2 | React 前端（pnpm） | 案件列表、Brief 确认、计划审批、实时进度、报告审阅（引文悬浮显示证据）、学习收件箱、trace |
-| P2 | Docker Compose | backend（含 Playwright 浏览器）、frontend、沙箱镜像；挂载 docker.sock 供 `DockerSandboxClient` 使用 |
 | P2 | 护栏增强 / MCP | 注入检测、PII 脱敏；把结构化公开数据源（GLEIF、SEC EDGAR、Wikidata）封装成 MCP server |
 
 ## 12. 已知限制
 
 - 来源分级是基于域名表的启发式规则；DDGS 结果受上游搜索引擎限流影响。
 - 引文模糊匹配阈值为 0.85，对极短引文（<8 字符）一律拒绝，工具层要求 ≥20 字符。
-- `docker` 沙箱尚未实测；`unix_local` 没有 OS 级隔离。
+- `unix_local` 没有 OS 级隔离；`docker` 沙箱依赖宿主机 docker.sock。
+- researcher 的 token 消耗较高（实测单个任务约 80 万 token，主要是输入上下文）；可以调低 `researcher_max_turns`、`search_budget` / `fetch_budget`，或把 researcher 换成更便宜的模型。
 - 报告语言由 `workflow.report_language` 控制，提示词本身是英文。

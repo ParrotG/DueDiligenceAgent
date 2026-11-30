@@ -46,8 +46,13 @@ Key design points:
 * **Resumable state machine** with persisted human-in-the-loop checkpoints (interrupts).
 * **Observability**: workflow events, token usage per agent run and Agents SDK trace spans are stored
   in SQLite.
-* **Optional execution sandbox** for researcher agents: Agents SDK `UnixLocalSandboxClient`
-  (development) or `DockerSandboxClient` (separate container, network disabled).
+* **Execution sandbox per research task**: researchers get shell (`exec_command`), `run_python`,
+  `read_file` / `write_file` / `list_files` and `sync_library` inside a separate, hardened Docker
+  container (no network, non-root, CPU/memory/PID limits, read-only copy of the case library).
+  `work/` is exported to `data/cases/<id>/workspaces/<task>/` afterwards. If Docker is unavailable
+  the agents continue without the sandbox.
+* **Evidence salvage**: when a researcher runs out of turns, it gets a short phase in which it can
+  only record evidence from pages it already read (no further searching) before answering.
 
 ## Tech stack
 
@@ -56,12 +61,15 @@ Key design points:
 | Agents | OpenAI Agents SDK (`openai-agents`), Chat Completions or Responses API |
 | Web | DDGS metasearch, HTTPX + Trafilatura extraction, pypdf, Playwright fallback for JS pages |
 | Storage | SQLite: `cases.db` (investigations) and `sessions.db` (conversation memory), decoupled |
-| Sandbox | Agents SDK sandbox (`unix_local` / `docker`) |
+| Sandbox | Agents SDK sandbox: hardened `DockerSandboxClient` (default) or `unix_local` |
+| Packaging | Docker Compose (backend image with Playwright Chromium + sandbox image) |
 | Tooling | `uv` (Python 3.12), `pytest` |
 
-Planned: FastAPI + SSE API, React front-end (`pnpm`), Docker Compose packaging, learning gate.
+Planned: FastAPI + SSE API, React front-end (`pnpm`), learning gate.
 
 ## Setup
+
+### Option A: local (uv)
 
 Requirements: [uv](https://docs.astral.sh/uv/), internet access.
 
@@ -96,6 +104,28 @@ LLM endpoint settings (`config.toml`, section `[llm]`, or environment variables)
 
 Any setting can be overridden with `DILIGENCE_<SECTION>__<KEY>` environment variables.
 
+### Option B: Docker Compose
+
+Requirements: Docker with Compose v2.
+
+```bash
+cp .env.local.example .env.local          # fill in DILIGENCE_LLM__API_KEY
+./scripts/compose-env.sh                  # writes .env (your UID/GID + docker socket group)
+docker compose build                      # backend image + sandbox image
+docker compose run --rm backend check
+docker compose run --rm backend sandbox-test
+docker compose run --rm backend run "Due diligence on Hyflux Ltd"
+docker compose run --rm backend show <case_id> report
+```
+
+`config.toml` is mounted read-only and `./data` is shared with the host, so cases created in the
+container can be inspected with the host CLI and vice versa. The backend talks to the Docker
+daemon through `/var/run/docker.sock` to start sandbox containers; access to the socket is
+root-equivalent on the host, so only run trusted backend code.
+
+When running the CLI on the host with `sandbox.backend = "docker"`, build the sandbox image first:
+`docker compose build sandbox`.
+
 ## Usage (CLI)
 
 Run from `backend/`:
@@ -118,7 +148,7 @@ uv run diligence cases                     # list cases
 uv run diligence show <case_id> summary    # also: brief plan tasks findings sources evidence report usage events
 uv run diligence export <case_id> -o report.md
 uv run diligence ask <case_id> "Who audited the company?"   # follow-up Q&A with memory
-uv run diligence sandbox-test              # requires sandbox.backend = unix_local | docker
+uv run diligence sandbox-test [--llm]      # check sandbox isolation and tools
 ```
 
 Reports are also written to `data/cases/<case_id>/reports/report_v<N>.md`.
@@ -141,15 +171,18 @@ config.toml              global defaults          .env.local   secrets (git-igno
 backend/
   src/diligence/
     config.py            settings loader          llm.py       SDK/client wiring
-    services.py          service container        sandbox.py   execution sandbox
+    services.py          service container
     schemas.py           pydantic models          render.py    Markdown rendering
     observability.py     event bus + trace store  cli.py       Typer CLI
     storage/             SQLite schema, repository, document library (FTS5, quote check)
+    sandbox/             sandbox provider, hardened Docker client, workspace tools
     web/                 search (DDGS), fetch (HTTPX/Trafilatura/pypdf/Playwright), source tiers
     roles/               agents: intake, brief, planner, worker (researcher+critic),
                          verifier, synthesizer, qa; tools, prompts, runner
     workflow/            orchestrator state machine (HITL interrupts)
   tests/                 offline tests (fake LLM + fake web)
+sandbox/Dockerfile       agent sandbox image (python + data tools, non-root)
+docker-compose.yml       backend + sandbox images      scripts/compose-env.sh  compose .env helper
 docs/                    assignment brief, developer guide (Chinese)
 data/                    runtime data (git-ignored)
 ```

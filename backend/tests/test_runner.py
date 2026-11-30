@@ -153,3 +153,54 @@ async def test_reasoning_effort_and_extra_body_reach_the_request():
     await Runner.run(agent, "hi", run_config=RunConfig(tracing_disabled=True))
     assert captured["reasoning_effort"] == "high"
     assert captured["extra_body"] == {"thinking": {"type": "enabled"}}
+
+
+class SearchingModel(Model):
+    """Keeps searching until the salvage phase blocks it, then answers."""
+
+    def __init__(self):
+        self.outputs: list[str] = []
+        self.n = 0
+
+    async def get_response(self, **kw) -> ModelResponse:
+        self.n += 1
+        items = kw["input"] if isinstance(kw["input"], list) else []
+        self.outputs = [str(i.get("output")) for i in items if isinstance(i, dict) and i.get("type") == "function_call_output"]
+        if self.outputs and "Research phase is over" in self.outputs[-1]:
+            out = [assistant_message(json.dumps({"verdicts": []}))]
+        else:
+            out = [function_call("web_search", {"query": "acme T1", "news": False, "recent": ""}, call_id=f"s{self.n}")]
+        return ModelResponse(output=out, usage=Usage(requests=1, total_tokens=10), response_id=None)
+
+    def stream_response(self, *a, **k):  # pragma: no cover
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+async def test_salvage_phase_blocks_search_and_nudges_evidence(services, tmp_path, sandboxed):
+    from diligence.config import SandboxSettings
+    from diligence.sandbox import SandboxProvider
+    from diligence.roles.tools import web_search
+
+    provider = LoopingProvider()
+    provider.model = SearchingModel()
+    services.model_provider = provider
+    case_id = services.store.create_case("x")
+    ctx = AgentContext.for_role(services, case_id, role="researcher", stage="research", task_id="T1")
+    kwargs = dict(name="r", tools=[web_search], output_type=schemas.VerificationBatch, model="m")
+    if not sandboxed:
+        out = await run_agent(ctx, Agent[AgentContext](**kwargs), "go", max_turns=4, salvage_turns=3)
+    else:  # SandboxAgent: the salvage run must not reuse the agent instance of the outer run
+        sp = SandboxProvider(SandboxSettings(backend="unix_local"))
+        (tmp_path / "lib").mkdir()
+        async with sp.open(workspace_dir=tmp_path / "ws", library_dir=tmp_path / "lib") as sbx:
+            agent = sp.build_agent(library_dir=sbx.library_dir, **kwargs)
+            out = await run_agent(ctx, agent, "go", max_turns=4, salvage_turns=3, sandbox_config=sbx.run_config())
+    assert out == schemas.VerificationBatch(verdicts=[])
+    outputs = provider.model.outputs
+    assert any("not recorded any evidence" in o for o in outputs)     # nudge after >= 3 searches
+    assert "Research phase is over" in outputs[-1]                     # search disabled in salvage
+    assert ctx.finalizing is False
+    assert any("salvage phase" in e["message"] for e in services.store.list_events(case_id))
+    runs = services.db.query("SELECT error FROM llm_runs WHERE case_id=?", (case_id,))
+    assert any(r["error"] == "salvage_after_max_turns" for r in runs)

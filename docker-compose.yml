@@ -1,0 +1,43 @@
+# DiligenceBrief containers.
+#
+#   ./scripts/compose-env.sh            # once: writes .env with your UID/GID and the docker socket group
+#   docker compose build                # builds backend + sandbox images
+#   docker compose run --rm backend check
+#   docker compose run --rm backend run "Due diligence on Hyflux Ltd"
+#
+# The backend drives the Docker daemon through the mounted socket to create one short-lived,
+# network-less sandbox container per research task (image: diligencebrief-sandbox).
+# NOTE: access to docker.sock is root-equivalent on the host; only run trusted backend code.
+name: diligencebrief
+
+services:
+  # Build-only service: provides the sandbox image used by agent sandboxes.
+  sandbox:
+    build: ./sandbox
+    image: diligencebrief-sandbox:latest
+    network_mode: none
+    command: ["python3", "-c", "print('sandbox image ready')"]
+
+  backend:
+    build: ./backend
+    image: diligencebrief-backend:latest
+    depends_on:
+      sandbox:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env.local          # secrets (DILIGENCE_LLM__API_KEY, ...)
+        required: false
+    environment:
+      DILIGENCE_ROOT: /app
+      DILIGENCE_SANDBOX__BACKEND: docker
+      DILIGENCE_SANDBOX__DOCKER_IMAGE: diligencebrief-sandbox:latest
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - ./data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    # Run as the host user so files in ./data stay usable from the host CLI.
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    group_add:
+      - "${DOCKER_GID:-0}"
+    stdin_open: true
+    tty: true

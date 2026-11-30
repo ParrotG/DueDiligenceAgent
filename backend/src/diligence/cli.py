@@ -407,31 +407,60 @@ def ask(case_id: str, question: str, verbose: bool = typer.Option(False, "-v")) 
 
 
 @app.command("sandbox-test")
-def sandbox_test(command: str = typer.Option("python3 -c 'import platform; print(platform.platform())' && ls -la",
-                                             "--cmd")) -> None:
-    """Ask a sandboxed agent to run a shell command (checks the configured sandbox backend)."""
+def sandbox_test(
+    llm: bool = typer.Option(False, "--llm", help="Also let an LLM agent use the sandbox tools."),
+) -> None:
+    """Check the configured sandbox backend (container isolation, tools, library sync)."""
     _setup_logging(False)
 
     async def main() -> None:
-        from agents import Runner
-
-        services = _services()
+        services = _services(with_llm=llm)
+        s = services.settings
         try:
             if not services.sandbox.enabled:
-                console.print("[yellow]sandbox.backend is 'none'; set DILIGENCE_SANDBOX__BACKEND=unix_local or docker[/]")
+                console.print("[yellow]sandbox.backend is 'none'; set it to 'docker' or 'unix_local'[/]")
                 return
-            case_dir = services.settings.data_dir / "sandbox-test"
-            (case_dir / "library").mkdir(parents=True, exist_ok=True)
-            (case_dir / "library" / "S0.txt").write_text("sandbox library mount works\n")
-            agent = services.sandbox.build_agent(
-                name="sandbox_probe", instructions="Run the requested command with exec_command and report its output verbatim.",
-                model=services.settings.llm.model)
-            cfg = services.sandbox.run_config(case_dir / "workspace", case_dir / "library")
-            from agents import RunConfig
+            base = s.data_dir / "sandbox-test"
+            library = base / "library"
+            library.mkdir(parents=True, exist_ok=True)
+            (library / "S1.txt").write_text("Acme Corp reported revenue of 120 in 2023 and 150 in 2024.\n")
+            console.print(f"Backend: [bold]{s.sandbox.backend}[/] image={s.sandbox.docker_image}")
+            async with services.sandbox.open(workspace_dir=base / "workspace", library_dir=library,
+                                             on_warning=lambda m: console.print(f"[red]{m}[/]")) as sbx:
+                if sbx is None:
+                    raise typer.Exit(1)
+                (library / "S2.txt").write_text("Archived after the sandbox started.\n")
+                console.print(f"  {await sbx.sync_library()}")
+                checks = {
+                    "user": "id -un",
+                    "workspace": "pwd && ls library work",
+                    "python": "python3 -c 'import pandas, pypdf; print(\"pandas\", pandas.__version__)'",
+                    "network": "python3 -c 'import socket; socket.create_connection((\"1.1.1.1\", 53), 3)' "
+                               "&& echo REACHABLE || echo 'no network (expected)'",
+                    "memory limit": "cat /sys/fs/cgroup/memory.max 2>/dev/null || echo n/a",
+                    "pids limit": "cat /sys/fs/cgroup/pids.max 2>/dev/null || echo n/a",
+                    "secrets": "env | grep -ci api_key || true",
+                }
+                for label, cmd in checks.items():
+                    res = await sbx.exec(cmd, timeout=30)
+                    out = (res.stdout or res.stderr).decode("utf-8", "replace").strip().replace("\n", " | ")
+                    console.print(f"  {label:<13} {out}", highlight=False, markup=False)
+                if llm:
+                    from agents import RunConfig, Runner
 
-            result = await Runner.run(agent, f"Run: {command} ; then: cat library/S0.txt", max_turns=6,
-                                      run_config=RunConfig(sandbox=cfg))
-            console.print(result.final_output)
+                    agent = services.sandbox.build_agent(
+                        library_dir=library, name="sandbox_probe", model=s.llm.model,
+                        instructions="You are testing a sandbox. Use the tools as asked and report results briefly.",
+                    )
+                    result = await Runner.run(
+                        agent,
+                        "1) list_files('library'); 2) run_python to read library/S1.txt and compute revenue "
+                        "growth in percent; 3) write_file the result to work/growth.txt; 4) report.",
+                        max_turns=10, run_config=RunConfig(sandbox=sbx.run_config()),
+                    )
+                    console.print(Panel(str(result.final_output), title="agent"))
+            exported = sorted(p.relative_to(base) for p in (base / "workspace").rglob("*") if p.is_file())
+            console.print(f"  exported work files: {[str(p) for p in exported] or '-'}")
         finally:
             await services.aclose()
 

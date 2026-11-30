@@ -31,6 +31,15 @@ FINALIZE_MESSAGE = (
 )
 
 
+SALVAGE_MESSAGE = (
+    "Your research budget is exhausted: do NOT search or fetch any more pages. Before answering, "
+    "call record_evidence for every fact you intend to report, using verbatim quotes from sources "
+    "you have already read (use find_in_source/read_source to copy exact text). Then return the "
+    "final output, citing only recorded evidence ids; findings without evidence are discarded, so "
+    "move unverified points to gaps."
+)
+
+
 class BudgetExceeded(RuntimeError):
     pass
 
@@ -77,6 +86,7 @@ async def run_agent(
     enforce_budget: bool = True,
     sandbox_config: Any | None = None,
     session: Any | None = None,
+    salvage_turns: int = 0,
 ) -> Any:
     """Run ``agent`` and return its ``final_output``."""
     settings = ctx.services.settings
@@ -100,15 +110,44 @@ async def run_agent(
         **({"model_provider": ctx.services.model_provider} if ctx.services.model_provider else {}),
     )
 
-    async def on_max_turns(data: RunErrorHandlerInput[AgentContext]) -> RunErrorHandlerResult:
-        ctx.emit("warning", f"{ctx.agent_label} hit max_turns={max_turns}; forcing final answer")
+    async def force_final(history: list) -> Any:
         final_agent = agent.clone(
             model_settings=dataclasses.replace(agent.model_settings, tool_choice="none")
         )
-        history = list(data.run_data.history) + [{"role": "user", "content": FINALIZE_MESSAGE}]
         t1 = time.monotonic()
-        result = await Runner.run(final_agent, history, context=ctx, max_turns=2, run_config=run_config)
+        result = await Runner.run(
+            final_agent, history + [{"role": "user", "content": FINALIZE_MESSAGE}],
+            context=ctx, max_turns=2, run_config=run_config,
+        )
         _record(ctx, model_name, result.context_wrapper, t1, ok=True, error="finalize_after_max_turns")
+        return result.final_output
+
+    async def on_max_turns(data: RunErrorHandlerInput[AgentContext]) -> RunErrorHandlerResult:
+        history = list(data.run_data.history)
+        if salvage_turns <= 0:
+            ctx.emit("warning", f"{ctx.agent_label} hit max_turns={max_turns}; forcing final answer")
+            return RunErrorHandlerResult(final_output=await force_final(history), include_in_history=False)
+        # Evidence salvage: no more searching/fetching, but the agent may still record evidence
+        # from sources it already read before producing its final output.
+        ctx.emit("warning", f"{ctx.agent_label} hit max_turns={max_turns}; "
+                            f"salvage phase ({salvage_turns} turns, recording evidence only)")
+        ctx.finalizing = True
+
+        async def salvage_exhausted(inner: RunErrorHandlerInput[AgentContext]) -> RunErrorHandlerResult:
+            return RunErrorHandlerResult(final_output=await force_final(list(inner.run_data.history)),
+                                         include_in_history=False)
+
+        t1 = time.monotonic()
+        try:
+            # A fresh clone: the outer run still holds `agent` (SandboxAgents refuse concurrent reuse).
+            result = await Runner.run(
+                agent.clone(), history + [{"role": "user", "content": SALVAGE_MESSAGE}], context=ctx,
+                max_turns=salvage_turns, hooks=_HOOKS, run_config=run_config,
+                error_handlers={"max_turns": salvage_exhausted},
+            )
+        finally:
+            ctx.finalizing = False
+        _record(ctx, model_name, result.context_wrapper, t1, ok=True, error="salvage_after_max_turns")
         return RunErrorHandlerResult(final_output=result.final_output, include_in_history=False)
 
     last_error: Exception | None = None

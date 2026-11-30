@@ -2,7 +2,7 @@
 
 Round structure::
 
-    researcher (tools: search / fetch / library / record_evidence [/ sandbox shell])
+    researcher (tools: search / fetch / library / record_evidence [+ sandbox shell/python/files])
         -> SubReportDraft
     deterministic check: drop evidence ids that do not exist
     critic (no tools; sees the draft and the quoted evidence)
@@ -32,7 +32,8 @@ from .runner import run_agent
 from .tools import RESEARCH_TOOLS
 
 
-def build_researcher_agent(services) -> Agent[AgentContext]:
+def build_researcher_agent(services, sandbox=None) -> Agent[AgentContext]:
+    """Researcher agent; a ``SandboxAgent`` with shell/python/file tools when ``sandbox`` is live."""
     settings = services.settings
     kwargs = dict(
         name="researcher",
@@ -42,8 +43,8 @@ def build_researcher_agent(services) -> Agent[AgentContext]:
         tools=list(RESEARCH_TOOLS),
         output_type=SubReportDraft,
     )
-    if services.sandbox.enabled:
-        return services.sandbox.build_agent(**kwargs)
+    if sandbox is not None:
+        return services.sandbox.build_agent(library_dir=sandbox.library_dir, **kwargs)
     return Agent[AgentContext](**kwargs)
 
 
@@ -128,21 +129,10 @@ def _critic_input(services, case_id: str, brief: ResearchBrief, task: ResearchTa
     return "\n".join(lines)
 
 
-async def run_task(services, case_id: str, brief: ResearchBrief, task: ResearchTask) -> SubReport:
+async def _research_rounds(services, case_id, brief, task, ctx, critic_ctx, researcher, critic, sandbox):
+    """Researcher <-> critic loop. Returns ``(draft, review, rounds)``."""
     store = services.store
     wf = services.settings.workflow
-    store.update_task(case_id, task.id, status="running")
-    ctx = AgentContext.for_role(services, case_id, role="researcher", stage="research", task_id=task.id)
-    critic_ctx = AgentContext.for_role(services, case_id, role="critic", stage="research", task_id=task.id)
-    researcher = build_researcher_agent(services)
-    critic = build_critic_agent(services.settings)
-    sandbox_cfg = None
-    if services.sandbox.enabled:
-        sandbox_cfg = services.sandbox.run_config(
-            workspace_dir=services.settings.case_dir(case_id) / "workspaces" / task.id,
-            library_dir=services.library.library_dir(case_id),
-        )
-
     draft: SubReportDraft | None = None
     review: CriticReview | None = None
     rounds = 0
@@ -150,9 +140,12 @@ async def run_task(services, case_id: str, brief: ResearchBrief, task: ResearchT
         rounds = round_no
         ctx.reset_budget()
         ctx.emit("stage", f"{task.id} round {round_no}: researching")
+        if sandbox is not None:
+            await sandbox.sync_library()  # include sources archived by other agents meanwhile
         draft = await run_agent(
             ctx, researcher, _researcher_input(brief, task, draft, review, round_no),
-            max_turns=wf.researcher_max_turns, sandbox_config=sandbox_cfg,
+            max_turns=wf.researcher_max_turns, salvage_turns=wf.salvage_turns,
+            sandbox_config=sandbox.run_config() if sandbox is not None else None,
         )
         ev_map = {e.id: e for e in store.list_evidence(case_id)}
         for f in draft.findings:
@@ -169,6 +162,29 @@ async def run_task(services, case_id: str, brief: ResearchBrief, task: ResearchT
         )
         if review.resolved:
             break
+    return draft, review, rounds
+
+
+async def run_task(services, case_id: str, brief: ResearchBrief, task: ResearchTask) -> SubReport:
+    store = services.store
+    wf = services.settings.workflow
+    store.update_task(case_id, task.id, status="running")
+    ctx = AgentContext.for_role(services, case_id, role="researcher", stage="research", task_id=task.id)
+    critic_ctx = AgentContext.for_role(services, case_id, role="critic", stage="research", task_id=task.id)
+    critic = build_critic_agent(services.settings)
+
+    # One sandbox (container) per research task, shared by all of its researcher rounds.
+    async with services.sandbox.open(
+        workspace_dir=services.settings.case_dir(case_id) / "workspaces" / task.id,
+        library_dir=services.library.library_dir(case_id),
+        on_warning=lambda msg: ctx.emit("warning", f"{task.id}: {msg}"),
+    ) as sandbox:
+        if sandbox is not None:
+            ctx.emit("sandbox", f"{task.id}: sandbox ready ({sandbox.backend})")
+        researcher = build_researcher_agent(services, sandbox)
+        draft, review, rounds = await _research_rounds(
+            services, case_id, brief, task, ctx, critic_ctx, researcher, critic, sandbox
+        )
 
     assert draft is not None and review is not None
     store.delete_findings_for_task(case_id, task.id)

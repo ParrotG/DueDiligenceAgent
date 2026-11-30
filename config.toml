@@ -103,6 +103,9 @@ max_parallel_workers = 3
 worker_max_rounds = 2
 researcher_max_turns = 24
 critic_max_turns = 4
+# Extra turns after max_turns in which researcher/verifier may only record evidence from sources
+# already read (no more searching) before giving their final output. 0 = answer immediately.
+salvage_turns = 8
 verifier_max_turns = 12
 synthesizer_max_turns = 6
 # Stop launching new research work once a case exceeds this many tokens (0 = unlimited).
@@ -124,9 +127,18 @@ dimensions = [
 ]
 
 [sandbox]
-# "none" | "unix_local" | "docker". Docker runs agent shell commands in a separate container.
-backend = "none"
-docker_image = "python:3.12-slim"
+# Execution sandbox for researcher agents (shell / python / file tools):
+#   "docker"      separate hardened container per research task (recommended; needs Docker and
+#                 the image built by `docker compose build sandbox`)
+#   "unix_local"  host workspace directory, no OS isolation (development only)
+#   "none"        disabled
+# If the sandbox cannot start, agents continue without it and a warning is logged.
+backend = "docker"
+docker_image = "diligencebrief-sandbox:latest"
 # "none" disables network inside the sandbox container (recommended).
 docker_network = "none"
+docker_memory = "1g"
+docker_cpus = 1.0
+docker_pids_limit = 256
+# Default timeout for one command / python run inside the sandbox.
 exec_timeout_s = 60
