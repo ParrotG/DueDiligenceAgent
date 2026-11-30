@@ -11,6 +11,7 @@ from google.adk.workflow import node
 from pydantic import BaseModel, Field
 
 from .agents import make_agents
+from .evidence import Claim, ClaimCheck, Evidence, check_claims, evidence_register, register_text, review_gaps
 from .sources import public_url
 
 
@@ -26,6 +27,7 @@ class Brief(BaseModel):
     history: list[str] = Field(default_factory=list)
     notable_features: list[str] = Field(default_factory=list)
     user_priorities: list[str] = Field(default_factory=list)
+    reporting_period: str = ""
     scope: list[str] = Field(default_factory=list)
     candidate_topics: list[str] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)
@@ -77,6 +79,10 @@ class ResearchRecord(BaseModel):
     worker_reports: list[WorkerReport] = Field(default_factory=list)
     has_retrieved_source: bool = False
     draft: str = ""
+    # Evidence actually read in this case, the draft's key claims, and their checks.
+    evidence: list[Evidence] = Field(default_factory=list)
+    claims: list[Claim] = Field(default_factory=list)
+    claim_checks: list[ClaimCheck] = Field(default_factory=list)
 
 
 @dataclass
@@ -106,6 +112,7 @@ def brief_text(brief: Brief) -> str:
         ("History", brief.history),
         ("Notable features", brief.notable_features),
         ("User priorities and scope", brief.user_priorities + brief.scope),
+        ("Reporting period", [brief.reporting_period] if brief.reporting_period else []),
         ("Candidate topics", brief.candidate_topics),
         ("Sources", brief.sources),
         ("Questions to confirm", brief.clarification_questions),
@@ -121,13 +128,15 @@ SOURCE_REQUEST = (
 )
 
 
-def make_workflow(model, research_tools, current, settings, worker_source_limit, fetch_document):
+def make_workflow(model, research_tools, current, settings, worker_source_limit, fetch_document,
+                  evaluator_tools=()):
     """Create the investigation graph and one bounded local loop per worker."""
     agents = make_agents(
         model, research_tools,
         {"brief": Brief, "planner": ResearchPlan, "worker_evaluator": Assessment,
          "report_feedback": Feedback},
         settings.gemini.thinking_level,
+        role_tools={"evaluator": list(evaluator_tools)},
     )
     limits = settings.workflow
 
@@ -195,8 +204,10 @@ def make_workflow(model, research_tools, current, settings, worker_source_limit,
             and work.action != "restart"
         )
         request = previous.request if carry_brief or not work.message else work.message
+        # A replacement original read by receive_source belongs to the same case.
         work.record = ResearchRecord(
-            request=request, has_retrieved_source=carry_brief and previous.has_retrieved_source
+            request=request, has_retrieved_source=carry_brief and previous.has_retrieved_source,
+            evidence=previous.evidence if carry_brief else [],
         )
         response = await ctx.run_node(agents["brief"], json.dumps({
             "research_request": request, "latest_user_message": work.message,
@@ -300,14 +311,20 @@ def make_workflow(model, research_tools, current, settings, worker_source_limit,
         turn, work = current()
         turn.stages.append("research_evaluator")
         record = work.record
+        record.claims = []  # each draft registers its own claims through record_claim
         result = await ctx.run_node(agents["evaluator"], json.dumps({
             "request": work.message if work.action == "revise" else record.request,
-            "record": record.model_dump(),
+            "record": record.model_dump(exclude={"evidence", "claims", "claim_checks"}),
+            "evidence_register": evidence_register(record.evidence, limits.evidence_excerpt_chars),
             "revision": work.action == "revise", "search_results_available": bool(turn.searches),
         }))
         if result and result.strip():
             record.draft = result
             record.status = "awaiting_review"
+            brief = record.brief or Brief(subject="", purpose="", overview="")
+            record.claim_checks = check_claims(
+                record.claims, record.evidence, [brief.subject, *brief.aliases], brief.reporting_period
+            )
             gaps = []
             if not record.has_retrieved_source:
                 gaps.append("No public source returned readable evidence during this investigation.")
@@ -315,9 +332,13 @@ def make_workflow(model, research_tools, current, settings, worker_source_limit,
                 if report.status != "complete":
                     details = " ".join(filter(None, [report.assessment, report.stopping_reason]))
                     gaps.append(f"{report.task.question} [{report.status}] {details}".rstrip())
-            review = ""
+            request_text = " ".join([record.request] + [task.question for task in record.plan.tasks])
+            gaps += review_gaps(result, record.claims, record.claim_checks, record.evidence, request_text)
+            cited = {claim.evidence_id for claim in record.claims} | set(re.findall(r"\[(E\d+)\]", result))
+            register = register_text(record.evidence, cited)
+            review = f"\n\n{register}" if register else ""
             if gaps:
-                review = "\n\nEvidence gaps to review before approval:\n- " + "\n- ".join(gaps)
+                review += "\n\nEvidence gaps to review before approval:\n- " + "\n- ".join(gaps)
             turn.answer = result + review + (
                 "\n\nYou can approve this draft, request a revision, or ask to reopen the Research Brief."
             )

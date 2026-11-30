@@ -25,6 +25,8 @@ class WorkflowConfig(BaseModel):
     max_follow_up_rounds: NonNegativeInt
     history_turns: PositiveInt
     history_answer_chars: PositiveInt
+    evidence_excerpt_chars: PositiveInt = 2000
+    max_claims: PositiveInt = 20
 
 
 class SourcesConfig(BaseModel):

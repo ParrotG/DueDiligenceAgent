@@ -26,3 +26,6 @@ a jurisdiction or ticker if the name could refer to multiple entities.
 When the user supplies a replacement original, use its retrieved text and URL
 to update the existing brief. The replacement supersedes the unavailable URL.
 Retain the original objective and resolve questions answered by the replacement.
+
+Set reporting_period to the as-of date or financial period the user wants the
+facts for when the request states or clearly implies one.
