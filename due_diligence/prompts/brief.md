@@ -19,3 +19,10 @@ clear task, use that scope and record any reasonable assumptions. Set brief_only
 if the user explicitly asks to see only the brief or to pause before planning.
 Use the prior brief when resolving a follow-up. When restarting, treat it only
 as historical context and reflect the latest subject, scope, and feedback.
+
+For a company name alone, start with a public-source company overview. Ask for
+a jurisdiction or ticker if the name could refer to multiple entities.
+
+When the user supplies a replacement original, use its retrieved text and URL
+to update the existing brief. The replacement supersedes the unavailable URL.
+Retain the original objective and resolve questions answered by the replacement.

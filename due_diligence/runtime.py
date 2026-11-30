@@ -80,7 +80,7 @@ class ResearchAssistant:
         )
         self.agent = make_workflow(
             model, [self.search_public_web, self.read_public_url, self.fetch_public_document, skills],
-            self._current.get, self.settings, self._worker_source_limit,
+            self._current.get, self.settings, self._worker_source_limit, self.fetch_public_document,
         )
         self._runner = InMemoryRunner(agent=self.agent, app_name=self.agent.name)
 
@@ -101,6 +101,18 @@ class ResearchAssistant:
                 record=self._record.model_copy(deep=True),
             )
         async with self._lock:
+            if message.lower() == "/status":
+                record = self._record
+                lines = [f"Case status: {record.status}"]
+                if record.brief:
+                    lines.append(f"Subject: {record.brief.subject}")
+                if not record.worker_reports:
+                    lines.append("No worker reports recorded.")
+                for report in record.worker_reports:
+                    lines.append(f"- {report.task.question} [{report.status}, rounds: {report.passes}]")
+                    if report.stopping_reason or report.status != "complete":
+                        lines.append(f"  {report.stopping_reason or report.assessment}")
+                return Turn(answer="\n".join(lines), record=record.model_copy(deep=True))
             turn = Turn()
             work = Investigation(
                 detail.strip() if action else message, list(self._history),
@@ -172,7 +184,13 @@ class ResearchAssistant:
             return {"status": "invalid_locator"}
         if not self._reserve_source_call("httpx_fetch"):
             return {"status": "source_call_limit"}
-        return await fetch_document(url, self.settings.sources, page=page, offset=offset, raw=raw)
+        result = await fetch_document(url, self.settings.sources, page=page, offset=offset, raw=raw)
+        turn, work = self._current.get()
+        if result["status"] == "retrieved" and result["text"].strip():
+            work.record.has_retrieved_source = True
+        elif (result.get("http_status") == 404 and turn.stages[-1:] == ["research_brief"]):
+            work.missing_brief_source = url
+        return result
 
     async def search_public_web(self, query: str) -> dict:
         """Search public sources for the current user using a focused, public query."""
@@ -222,4 +240,5 @@ class ResearchAssistant:
         findings = event_text(event).strip()
         if not findings:
             return {"status": "no_findings", "url": checked_url}
+        self._current.get()[1].record.has_retrieved_source = True
         return {"status": "retrieved", "url": checked_url, "findings": findings}

@@ -56,7 +56,7 @@ async def run(args: argparse.Namespace) -> int:
         if args.prompt is not None:
             return 0 if await respond(args.prompt) else 1
         print("Due Diligence Agent. Enter a research request or /quit to exit.")
-        print("Case commands: /brief, /approve, /revise <feedback>, /restart [scope], /reset.")
+        print("Case commands: /brief, /status, /approve, /revise <feedback>, /restart [scope], /reset.")
         while True:
             message = (await asyncio.to_thread(input, "You> ")).strip()
             if message == "/quit":
