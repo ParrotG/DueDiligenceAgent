@@ -92,6 +92,13 @@ Key design points:
   interrupted run resumes from its completed steps; a research task that still fails keeps its
   last draft (`partial`) and can be retried from the web UI. Token usage is recorded and shown
   live per case and per agent (no budget cut-off).
+* **Learn stage** (`learning/`, in-context learning across cases): reviewer feedback at the
+  checkpoints and the run's weak spots (critic issues, unsupported findings, rejected quotes) are
+  distilled by a learning analyst into short lessons that wait in a learning inbox until a human
+  approves them; reviewer-approved plans become anonymised few-shot examples for the planner (plus
+  hand-written seed examples for intake and planner); a deterministic, bandit-style source
+  reputation is computed from verified evidence. Approved items are appended to the prompts of the
+  matching agent roles and every use is logged (`learning_applied` events).
 
 ## Tech stack
 
@@ -108,7 +115,6 @@ Key design points:
 | Packaging | Docker Compose (backend image with Playwright Chromium + built web UI, sandbox image) |
 | Tooling | `uv` (Python 3.12), `pytest`, `pnpm` (Node 24) |
 
-Planned: learning gate.
 
 ## Setup
 
@@ -208,7 +214,8 @@ uv run diligence serve                     # http://localhost:8765 (single user,
 * **Right**: the open checkpoint (edit and confirm the brief, edit / drop / add plan tasks, accept
   or revise the report from annotations, redo figures, add research) and the case assistant, which
   answers from the case data and can act (answer a checkpoint, pause / resume) after your approval.
-* **Top bar**: run status, live token usage, pause / cancel / resume; settings and system check.
+* **Top bar**: run status, live token usage, pause / cancel / resume; learning inbox (badge = lessons
+  awaiting review); settings and system check.
 
 Runs continue in the background when the browser is closed; reopening the case catches up.
 
@@ -237,6 +244,9 @@ uv run diligence export <case_id> -f pdf   # md | html | pdf (add --rebuild to r
 uv run diligence ask <case_id> "Who audited the company?"   # follow-up Q&A with memory
 uv run diligence sandbox-test [--llm]      # check sandbox isolation and tools
 uv run diligence illustrate <case_id>      # redo figures of the latest report version and re-publish
+uv run diligence learn <case_id>           # Learn stage on demand (also runs when a report is accepted)
+uv run diligence learnings                 # learning inbox; then: learnings show|approve|reject|disable <id>
+uv run diligence learn-eval [--case <id>]  # before/after: planner with learning off vs on (same brief)
 ```
 
 Reports are written to `data/cases/<case_id>/reports/report_v<N>.{md,html,pdf}`; figures to
@@ -278,6 +288,7 @@ backend/
     roles/               agents: intake, brief, planner, worker (researcher+critic),
                          verifier, synthesizer, illustrator, qa; tools, prompts, runner
     workflow/            orchestrator state machine (HITL interrupts)
+    learning/            Learn stage: lesson gate, few-shot exemplars, source reputation, prompt injection
   tests/                 offline tests (fake LLM + fake web)
 frontend/                web UI (React + Vite + Tailwind; AG-UI client)
 sandbox/Dockerfile       agent sandbox image (python, data tools, matplotlib, graphviz; non-root)

@@ -39,6 +39,7 @@ from pydantic import BaseModel, ValidationError
 from agents.exceptions import ModelBehaviorError
 from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult
 
+from ..learning.inject import with_learnings
 from .context import AgentContext
 
 FINALIZE_MESSAGE = (
@@ -149,6 +150,7 @@ async def run_agent(
 ) -> Any:
     """Run ``agent`` and return its ``final_output``."""
     settings = ctx.services.settings
+    agent = with_learnings(ctx, agent)  # Learn stage: approved lessons, few-shot examples, source hints
     model_name = agent.model if isinstance(agent.model, str) else str(agent.model)
     output_model: type[BaseModel] | None = None
     if settings.llm.structured_output != "json_schema" and _is_model(agent.output_type):

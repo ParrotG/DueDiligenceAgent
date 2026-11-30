@@ -279,3 +279,28 @@ export interface Usage {
               total_tokens: number; duration_ms: number; failures: number }[];
   by_model: { agent: string; model: string }[];
 }
+
+// ------------------------------------------------------------------ learn stage
+export type LearningKind = "preference" | "tactic" | "exemplar";
+export type LearningStatus = "proposed" | "approved" | "rejected" | "disabled";
+
+export interface Learning {
+  id: number;
+  kind: LearningKind;
+  scope: string;                 // agent role or "global"
+  title: string;
+  content: string;               // lesson text, or JSON {input, output} for exemplars
+  rationale: string;
+  status: LearningStatus;
+  source_case_id: string | null;
+  uses: number;
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface LearnResult {
+  proposed: number[];
+  exemplar: number | null;
+  screened_out: string[];
+  signals: number;
+}

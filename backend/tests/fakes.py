@@ -112,6 +112,7 @@ class FakeModel(Model):
     @staticmethod
     def _role(instructions: str) -> str:
         markers = {  # order matters: the critic prompt also mentions "research worker"
+            "learning analyst": "learner",
             "You are the critic": "critic", "intake router": "intake", "research-brief analyst": "brief",
             "research planner": "planner", "You are a research worker": "researcher", "fact-checker": "verifier",
             "revision editor": "editor", "report editor": "synthesizer", "report illustrator": "illustrator", "follow-up questions": "qa",
@@ -306,6 +307,22 @@ class FakeModel(Model):
         if not outs:
             return self._call("search_library", {"query": "Acme", "limit": 3})
         return [assistant_message("Acme is a water company [S1].")]
+
+    def _learner(self, text, outs):
+        proposals = [
+            {"kind": "tactic", "scope": "researcher", "title": "Record evidence while reading",
+             "content": "Record evidence as soon as a relevant passage has been read.",
+             "rationale": "critic issues", "generality": "reusable"},
+            {"kind": "preference", "scope": "planner", "title": "Check Acme litigation",  # names the case
+             "content": "Always check Acme Water Ltd litigation first.", "rationale": "reviewer",
+             "generality": "reusable"},
+        ]
+        if "Reviewer removed planned tasks" in text:
+            proposals.insert(0, {"kind": "preference", "scope": "planner", "title": "Ownership is optional",
+                                 "content": "When the purpose is supplier screening, give ownership questions low "
+                                            "priority unless the reviewer asks for them.",
+                                 "rationale": "the reviewer dropped the ownership task", "generality": "reusable"})
+        return self._final({"proposals": proposals})
 
 
 class FakeProvider(ModelProvider):

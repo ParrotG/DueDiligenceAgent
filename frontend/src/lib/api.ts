@@ -1,7 +1,7 @@
 import type {
   Annotation, AnnotationKind, CaseEvent, CaseState, CaseSummary, Datapoint, DiffResult, Evidence, Figure,
   Finding, PendingInterrupt, ReportVersion, ResearchBrief, ResearchPlan, SettingsView, Source, SystemCheck,
-  TaskRow, Usage,
+  TaskRow, Usage, Learning, LearnResult,
 } from "./types";
 
 export class ApiError extends Error {
@@ -70,6 +70,11 @@ export const api = {
   saveSettings: (changes: Record<string, unknown>, reset: string[] = []) =>
     req<SettingsView>("PUT", "/api/settings", { changes, reset }),
   check: (probe = false) => req<SystemCheck>("GET", `/api/system/check?probe=${probe}`),
+  // learn stage: learning inbox
+  learnings: (status?: string) => req<Learning[]>("GET", `/api/learnings${status ? `?status=${status}` : ""}`),
+  decideLearning: (lid: number, action: "approve" | "reject" | "disable", content?: string) =>
+    req<Learning>("POST", `/api/learnings/${lid}`, { action, content }),
+  learnCase: (id: string) => req<LearnResult>("POST", `${c(id)}/learn`),
 };
 
 export const fileUrl = (caseId: string, rel: string, download = false) =>

@@ -18,6 +18,7 @@ interface UiState {
   focus: Focus | null;
   drawer: Focus | null;          // evidence drawer (finding / source / evidence)
   settingsOpen: boolean;
+  learningOpen: boolean;
   newCaseOpen: boolean;
   reportVersion: Record<string, number | undefined>;
   setCase: (id: string | null) => void;
@@ -25,6 +26,7 @@ interface UiState {
   setFocus: (f: Focus | null) => void;
   openDrawer: (f: Focus | null) => void;
   setSettingsOpen: (v: boolean) => void;
+  setLearningOpen: (v: boolean) => void;
   setNewCaseOpen: (v: boolean) => void;
   setReportVersion: (caseId: string, v: number | undefined) => void;
 }
@@ -35,6 +37,7 @@ export const useUi = create<UiState>((set) => ({
   focus: null,
   drawer: null,
   settingsOpen: false,
+  learningOpen: false,
   newCaseOpen: false,
   reportVersion: {},
   setCase: (id) => {
@@ -49,6 +52,7 @@ export const useUi = create<UiState>((set) => ({
   setFocus: (focus) => set({ focus }),
   openDrawer: (drawer) => set({ drawer, focus: drawer ?? null }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setLearningOpen: (learningOpen) => set({ learningOpen }),
   setNewCaseOpen: (newCaseOpen) => set({ newCaseOpen }),
   setReportVersion: (caseId, v) => set((s) => ({ reportVersion: { ...s.reportVersion, [caseId]: v } })),
 }));

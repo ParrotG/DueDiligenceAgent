@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from ..config import PROJECT_ROOT
 from ..services import Services
-from . import agui_workflow, copilot, routes, settings_api
+from . import agui_workflow, copilot, learning, routes, settings_api
 from .runs import RunManager
 from .state import case_state
 
@@ -44,6 +44,7 @@ def create_app(services: Services | None = None, *, web_dist: Path | None = None
     app.include_router(settings_api.router)
     app.include_router(agui_workflow.router)
     app.include_router(copilot.router)
+    app.include_router(learning.router)
 
     @app.get("/api/health")
     async def health() -> dict:

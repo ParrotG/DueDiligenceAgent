@@ -27,6 +27,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from ..learning.gate import learn_from_case
 from ..render import render_brief, render_plan, render_report
 from ..report.blocks import apply_edits
 from ..report.publisher import publish
@@ -412,6 +413,7 @@ class Orchestrator:
                 await publish(self.services, case_id, version, layout_review=False)
             self.store.set_status(case_id, S.DONE)
             self._emit(case_id, "human", f"report v{version} accepted" + (" (auto)" if auto else ""), stage="review")
+            await self._learn(case_id)
         elif action == "revise":
             if not text:
                 raise ValueError("revise requires instructions")
@@ -508,6 +510,16 @@ class Orchestrator:
         for n in notes:
             n.status, n.submitted_in = "submitted", version
             self.store.save_annotation(n)
+
+    # ---------------------------------------------------------------- learn stage
+    async def _learn(self, case_id: str) -> None:
+        """Draft lesson proposals and harvest exemplars from a finished case (never blocks the workflow)."""
+        if not self.services.settings.learning.auto_learn:
+            return
+        try:
+            await learn_from_case(self.services, case_id)
+        except Exception as exc:  # noqa: BLE001 - learning is best-effort
+            self._emit(case_id, "warning", f"learning failed: {type(exc).__name__}: {exc}", stage="learning")
 
     # ---------------------------------------------------------------- helpers
     def _interrupt(self, case_id: str, kind: str, payload: dict[str, Any]) -> Outcome:

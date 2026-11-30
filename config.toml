@@ -208,3 +208,14 @@ host = "127.0.0.1"
 port = 8765
 copilot_max_turns = 12    # tool turns of the assistant in the right-hand panel
 web_dist = ""             # built frontend ("" = auto: <root>/frontend/dist)
+
+[learning]
+# Learn stage (backend/src/diligence/learning/). The learning analyst uses llm.model.
+enabled = true            # inject approved lessons, few-shot exemplars and source hints into prompts
+auto_learn = true         # draft lesson proposals when a report is accepted (also: `diligence learn <case>`)
+require_approval = true   # proposals wait in the inbox (`diligence learnings`) until a human approves them
+max_proposals = 3         # lesson proposals per case
+max_lessons_per_role = 5
+max_exemplars = 1         # reviewer-approved plans shown to the planner (seed examples always shown)
+source_hints = true       # domain reputation from verified evidence (brief, researcher, verifier)
+max_source_hints = 6
