@@ -1,4 +1,4 @@
-"""Report production: charts, datapoints, icons, images policy, vision modes, Word/PDF, workflow."""
+"""Report production: charts, reference-checked values, icons, images policy, vision modes, PDF, workflow."""
 
 from __future__ import annotations
 
@@ -19,8 +19,7 @@ from diligence.report import images as I
 from diligence.report.pdf import page_count, pdf_available
 from diligence.roles.context import AgentContext
 from diligence.roles.report_tools import inspect_figure
-from diligence.roles.tools import numbers_in, record_datapoint, value_in_quote
-from diligence.schemas import DatapointRecord, EvidenceRecord
+from diligence.report.figures import numbers_in, value_in_text
 from diligence.vision import VisionService, build_vision, effective_mode, prepare_image, probe_image
 from diligence.workflow.orchestrator import Orchestrator
 
@@ -82,34 +81,31 @@ def test_structure_chart():
 
 def test_numbers_in_quotes():
     q = "Revenue fell to S$277.4 million (FY2017); net loss of (115.6) million; US$1.2bn bonds; 12.5% stake"
-    assert value_in_quote(277.4e6, q) and value_in_quote(277.4, q) and value_in_quote(-115.6e6, q)
-    assert value_in_quote(1.2e9, q) and value_in_quote(12.5, q)
-    assert not value_in_quote(300, q)
+    assert value_in_text(277.4e6, q) and value_in_text(277.4, q) and value_in_text(-115.6e6, q)
+    assert value_in_text(1.2e9, q) and value_in_text(12.5, q)
+    assert not value_in_text(300, q)
     assert 2017 in numbers_in(q)
 
 
-async def test_record_datapoint_requires_number_in_quote(services):
-    case_id = services.store.create_case("x")
-    services.store.insert_evidence(EvidenceRecord(id="E1", case_id=case_id, source_id="S1", char_start=0, char_end=1,
-                                                  quote="Revenue for FY2019 was S$412.5 million, down 8%."))
-    ctx = AgentContext.for_role(services, case_id, role="researcher", stage="research", task_id="T1")
-    bad = await invoke(record_datapoint, ctx, evidence_id="E1", metric="Revenue", value=500, unit="SGD million", period="FY2019")
-    assert "REJECTED" in bad
-    ok = await invoke(record_datapoint, ctx, evidence_id="E1", metric="Revenue", value=412.5e6, unit="SGD", period="FY2019")
-    assert ok.startswith("Recorded D1")
-    assert services.store.list_datapoints(case_id)[0].value == 412.5e6
+async def test_metric_chart_values_must_be_stated_in_the_reference(services):
+    from diligence import references as R
 
+    from .fakes import ABOUT_URL, fake_fetch
 
-async def test_metric_figure_rejects_mixed_units(services):
     case_id = services.store.create_case("x")
-    for i, (unit, period) in enumerate([("SGD m", "2019"), ("SGD m", "2020"), ("%", "2020")], 1):
-        services.store.insert_datapoint(DatapointRecord(id=f"D{i}", case_id=case_id, metric="Revenue", value=i,
-                                                        unit=unit, period=period, entity="", evidence_id="E1"))
-    with pytest.raises(charts.ChartError, match="different units"):
-        await F.metric_figure(services, case_id, 1, ["D1", "D3"], title="x", created_by="t")
-    fig = await F.metric_figure(services, case_id, 1, ["D1", "D2"], title="Revenue", created_by="t")
-    assert fig.id == "G1" and (services.settings.case_dir(case_id) / fig.path).is_file()
-    assert F.metric_groups(services, case_id) == [["D1", "D2"]]
+    src, _ = services.library.add(case_id, await fake_fetch(ABOUT_URL))
+    res = R.record_reference(services, case_id, src.id, quotes=["Revenue was SGD 812.4 million in FY2021"],
+                             assessment="company page", reliability="medium", primary=True)
+    n = res.ref.n
+    good = [{"name": "Revenue", "points": [{"period": "FY2021", "value": 812.4, "ref": n},
+                                           {"period": "FY2022", "value": 640.0, "ref": n}]}]  # FY2022: source text
+    bad = [{"name": "Revenue", "points": [{"period": "FY2021", "value": 900, "ref": n}]}]
+    with pytest.raises(charts.ChartError, match="not stated in reference"):
+        await F.metric_figure(services, case_id, 1, bad, unit="SGD million", title="x", created_by="t")
+    with pytest.raises(charts.ChartError, match="unit is required"):
+        await F.metric_figure(services, case_id, 1, good, unit="", title="x", created_by="t")
+    fig = await F.metric_figure(services, case_id, 1, good, unit="SGD million", title="Revenue", created_by="t")
+    assert fig.id == "G1" and fig.refs == [n] and (services.settings.case_dir(case_id) / fig.path).is_file()
 
 
 # ----------------------------------------------------------------------------- icons & images
@@ -179,9 +175,8 @@ async def test_vision_probe_and_usage(services):
 
 async def test_inspect_figure_modes(services):
     case_id = services.store.create_case("x")
-    services.store.insert_datapoint(DatapointRecord(id="D1", case_id=case_id, metric="Revenue", value=3, unit="SGD",
-                                                    period="2020", entity="", evidence_id="E1"))
-    fig = await F.metric_figure(services, case_id, 1, ["D1"], title="Revenue", created_by="t")
+    events = [{"date": "2019", "label": "Revenue event", "refs": []}, {"date": "2020", "label": "Other", "refs": []}]
+    fig = await F.timeline_figure(services, case_id, 1, events, title="Revenue", created_by="t")
     ctx = AgentContext.for_role(services, case_id, role="illustrator", stage="illustrating")
     ctx.report_version = 1
 
@@ -208,10 +203,8 @@ async def test_workflow_produces_figures_and_html(services):
     version = store.latest_report(case_id)[0]
     selected = store.list_figures(case_id, report_version=version, statuses=["selected"])
     kinds = {f.kind: f for f in selected}
-    assert set(kinds) == {"timeline", "risk_overview"}          # G999 ignored
-    assert kinds["timeline"].section == "timeline"               # "TIMELINE" normalised
-    assert kinds["risk_overview"].section == "Legal"             # fuzzy heading match
-    assert kinds["risk_overview"].title == "Risk overview (redrawn)"
+    assert set(kinds) == {"timeline"}                            # G999 ignored
+    assert kinds["timeline"].section == "Legal"                  # "legal" matched to the final heading
     assert all(f.alt_text for f in selected)
     report = store.latest_report(case_id)[1]
     assert {s.icon for s in report.sections} == {"gavel", "chart-line"}  # invalid icon resolved
@@ -220,8 +213,9 @@ async def test_workflow_produces_figures_and_html(services):
     md = (reports / f"report_v{version}.md").read_text()
     assert "![Timeline of events](../figures/" in md and "*Figure 1." in md
     html = (reports / f"report_v{version}.html").read_text()
-    assert "Executive summary" in html and "Appendix A – Evidence index" in html and "Appendix D" in html
-    assert 'href="#F1"' in html and 'id="F1"' in html                 # citation links + anchors
+    assert "Executive summary" in html and "Appendix A – References" in html and "Appendix D" in html
+    assert 'href="#ref-1"' in html and 'id="ref-1"' in html           # citation links + anchors
+    assert "Appendix B – Questions examined" in html and "Unverified" in html
     assert 'alt="Timeline of events"' in html                         # alt text
     assert 'data-block="exec.p1"' in html and 'data-block="fig.' in html  # annotation anchors
     assert f'src="../figures/v{version}/' in html
@@ -256,11 +250,10 @@ async def test_review_figures_action(services):
     case_id = await orch.start("Due diligence on Acme Water Ltd as a potential supplier")
     out = await orch.advance(case_id)
     while out.interrupt and out.interrupt.kind != "review_report":
-        resp = {"action": "confirm", "notes": ""} if out.interrupt.kind == "confirm_brief" else {"action": "approve"}
-        out = await orch.advance(case_id, resp)
+        out = await orch.advance(case_id, {"action": "confirm"})
     payload = out.interrupt.payload
     assert "figures" in out.interrupt.actions and payload["figures"] and "html" in payload["files"]
-    out = await orch.advance(case_id, {"action": "figures", "feedback": "Drop the heatmap"})
+    out = await orch.advance(case_id, {"action": "figures", "feedback": "Redraw the timeline"})
     assert out.interrupt.kind == "review_report"
     assert any(e["message"].startswith("illustrating report v1 (figure revision)")
                for e in services.store.list_events(case_id))
@@ -292,7 +285,7 @@ async def test_evidence_card_fallback(services):
     from diligence.roles.report_tools import capture_screenshot
 
     case_id = await run_case(services)
-    ev = services.store.list_evidence(case_id)[0]
+    ref = services.store.list_references(case_id)[0]
 
     async def no_browser(*a, **k):
         raise RuntimeError("no browser")
@@ -300,10 +293,10 @@ async def test_evidence_card_fallback(services):
     services.fetcher.screenshot = no_browser
     ctx = AgentContext.for_role(services, case_id, role="illustrator", stage="illustrating")
     ctx.report_version = 9
-    out = await invoke(capture_screenshot, ctx, evidence_id=ev.id, title="Key quote")
-    assert "evidence card" in out
+    out = await invoke(capture_screenshot, ctx, ref=ref.n, title="Key quote")
+    assert "excerpt card" in out
     fig = services.store.list_figures(case_id, report_version=9)[0]
-    assert fig.kind == "evidence_excerpt" and fig.source_ids == [ev.source_id]
+    assert fig.kind == "evidence_excerpt" and fig.refs == [ref.n] and fig.spec["source_id"] == ref.source_id
     assert (services.settings.case_dir(case_id) / fig.path).read_bytes()[:4] == b"\x89PNG"
-    assert "limit" in (await invoke(capture_screenshot, ctx, evidence_id=ev.id, title="x")
-                       + await invoke(capture_screenshot, ctx, evidence_id=ev.id, title="y"))
+    assert "limit" in (await invoke(capture_screenshot, ctx, ref=ref.n, title="x")
+                       + await invoke(capture_screenshot, ctx, ref=ref.n, title="y"))

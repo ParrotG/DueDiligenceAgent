@@ -36,12 +36,10 @@ export function humanize(s: string): string {
 
 export const STATUS_LABEL: Record<string, string> = {
   new: "New",
-  briefing: "Scoping",
-  await_brief_confirmation: "Brief review",
-  planning: "Planning",
-  await_plan_approval: "Plan review",
-  researching: "Researching",
-  verifying: "Fact-checking",
+  clarifying: "Scoping",
+  await_scope_confirmation: "Scope review",
+  investigating: "Investigating",
+  await_budget_decision: "Budget decision",
   synthesizing: "Writing",
   illustrating: "Illustrating",
   publishing: "Publishing",
@@ -58,19 +56,55 @@ export const RISK_STYLE: Record<string, { label: string; cls: string }> = {
   insufficient_information: { label: "Insufficient info", cls: "bg-ink-3 text-white" },
 };
 
-export const FINDING_STATUS: Record<string, { label: string; cls: string }> = {
+export const QUESTION_STATUS: Record<string, { label: string; cls: string }> = {
+  open: { label: "Open", cls: "bg-line-2 text-ink-2" },
+  answered: { label: "Answered", cls: "bg-good-soft text-[#08791a]" },
+  partial: { label: "Partly answered", cls: "bg-warning-soft text-[#8a6100]" },
+  unverifiable: { label: "Unverifiable", cls: "bg-[#ececec] text-ink-2" },
+  dropped: { label: "Dropped", cls: "bg-line-2 text-ink-3" },
+};
+
+export const CLAIM_STATUS: Record<string, { label: string; cls: string }> = {
+  open: { label: "Open", cls: "bg-line-2 text-ink-2" },
   supported: { label: "Supported", cls: "bg-good-soft text-[#08791a]" },
-  partial: { label: "Partial", cls: "bg-warning-soft text-[#8a6100]" },
-  unsupported: { label: "Unsupported", cls: "bg-critical-soft text-critical" },
-  contradicted: { label: "Contradicted", cls: "bg-critical-soft text-critical" },
-  pending: { label: "Pending", cls: "bg-line-2 text-ink-2" },
+  weakened: { label: "Weakened", cls: "bg-warning-soft text-[#8a6100]" },
+  refuted: { label: "Refuted", cls: "bg-critical-soft text-critical" },
+  unverifiable: { label: "Unverifiable", cls: "bg-[#ececec] text-ink-2" },
 };
 
 export const SEVERITY: Record<string, { label: string; cls: string }> = {
   high: { label: "High", cls: "bg-critical-soft text-critical" },
   medium: { label: "Medium", cls: "bg-serious-soft text-[#b4531e]" },
   low: { label: "Low", cls: "bg-warning-soft text-[#8a6100]" },
+  unverified: { label: "Unverified", cls: "bg-[#ececec] text-ink-2" },
 };
+
+export const RELIABILITY: Record<string, { label: string; cls: string }> = {
+  high: { label: "High reliability", cls: "bg-good-soft text-[#08791a]" },
+  medium: { label: "Medium reliability", cls: "bg-warning-soft text-[#8a6100]" },
+  low: { label: "Low reliability", cls: "bg-critical-soft text-critical" },
+  unassessed: { label: "Unassessed", cls: "bg-line-2 text-ink-2" },
+};
+
+/** Split text into plain parts and [n] citation groups (numbers). */
+export function splitCitations(text: string): (string | number[])[] {
+  const out: (string | number[])[] = [];
+  const re = /\[(?!(?:1[89]|2[01])\d\d\])(\d{1,4}(?:\s*[,;–-]\s*\d{1,4})*)\](?!\()/g;  // "[2024] SGHC 84" is not a citation
+  let pos = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index! > pos) out.push(text.slice(pos, m.index));
+    const nums: number[] = [];
+    for (const part of m[1].split(/\s*[,;]\s*/)) {
+      const r = part.match(/^(\d+)\s*[–-]\s*(\d+)$/);
+      if (r) { for (let i = +r[1]; i <= +r[2] && i - +r[1] <= 20; i++) nums.push(i); }
+      else if (part) nums.push(+part);
+    }
+    out.push(nums);
+    pos = m.index! + m[0].length;
+  }
+  if (pos < text.length) out.push(text.slice(pos));
+  return out;
+}
 
 export const ANNOTATION_KINDS: { value: string; label: string }[] = [
   { value: "factual_error", label: "Factual error" },

@@ -50,10 +50,10 @@ FINALIZE_MESSAGE = (
 
 SALVAGE_MESSAGE = (
     "Your research budget is exhausted: do NOT search or fetch any more pages. Before answering, "
-    "call record_evidence for every fact you intend to report, using verbatim quotes from sources "
-    "you have already read (use find_in_source/read_source to copy exact text). Then return the "
-    "final output, citing only recorded evidence ids; findings without evidence are discarded, so "
-    "move unverified points to gaps."
+    "call record_reference for every relevant passage you have read but not yet recorded, using "
+    "verbatim quotes from sources already in the library (use find_in_source/read_source/"
+    "read_pdf_pages to copy exact text). Then return the final output, citing only recorded "
+    "references [n]; list what remains unresolved as open issues."
 )
 
 
@@ -179,10 +179,10 @@ async def run_agent(
         if salvage_turns <= 0:
             ctx.emit("warning", f"{ctx.agent_label} hit max_turns={max_turns}; forcing final answer")
             return RunErrorHandlerResult(final_output=await force_final(history), include_in_history=False)
-        # Evidence salvage: no more searching/fetching, but the agent may still record evidence
+        # Salvage phase: no more searching/fetching, but the agent may still record references
         # from sources it already read before producing its final output.
         ctx.emit("warning", f"{ctx.agent_label} hit max_turns={max_turns}; "
-                            f"salvage phase ({salvage_turns} turns, recording evidence only)")
+                            f"salvage phase ({salvage_turns} turns, recording references only)")
         ctx.finalizing = True
 
         async def salvage_exhausted(inner: RunErrorHandlerInput[AgentContext]) -> RunErrorHandlerResult:

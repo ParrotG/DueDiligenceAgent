@@ -18,10 +18,11 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup, escape
 
+from .. import references as R
 from . import icons, style
 from .blocks import heading_text, parse_markdown, risk_order
 from .bundle import ReportBundle
-from .charts import compact_number
+from .citations import CITE, parse_group
 
 TEMPLATES = Path(__file__).parent / "templates"
 
@@ -31,7 +32,7 @@ DISCLAIMER = (
     "allegations. Verify material points with primary records before relying on them."
 )
 
-_INLINE = re.compile(r"(\*\*[^*]+\*\*|\*[^*\s][^*]*\*|\[F\d+\]|\[S\d+\]|`[^`]+`)")
+_INLINE = re.compile(r"(\*\*[^*]+\*\*|\*[^*\s][^*]*\*|\[(?!(?:1[89]|2[01])\d\d\])\d{1,4}(?:\s*[,;–-]\s*\d{1,4})*\](?!\()|`[^`]+`)")
 
 
 def _luminance(hex_color: str) -> float:
@@ -49,20 +50,23 @@ class _Renderer:
 
     def __init__(self, bundle: ReportBundle):
         self.b = bundle
+        self.map = bundle.mapping()
+
+    def cite_links(self, nums) -> Markup:
+        """``[1, 4]`` with one link per reference (display numbers; data-ref = case number)."""
+        pairs = sorted({(self.map[n], n) for n in nums if n in self.map})
+        if not pairs:
+            return Markup("")
+        links = ", ".join(f'<a class="cite" href="#ref-{d}" data-ref="{n}">{d}</a>' for d, n in pairs)
+        return Markup(f'<span class="cites">[{links}]</span>')
 
     def rich(self, text: str) -> Markup:
         out: list[str] = []
         for token in _INLINE.split(text or ""):
             if not token:
                 continue
-            if re.fullmatch(r"\[F\d+\]", token):
-                fid = token[1:-1]
-                if fid in self.b.findings:
-                    out.append(f'<a class="cite" href="#{fid}" data-ref="{fid}">[{fid}]</a>')
-                continue
-            if re.fullmatch(r"\[S\d+\]", token):
-                sid = token[1:-1]
-                out.append(f'<a class="cite" href="#{sid}" data-ref="{sid}">[{sid}]</a>')
+            if CITE.fullmatch(token):
+                out.append(str(self.cite_links(parse_group(token[1:-1]))))
                 continue
             if token.startswith("**") and token.endswith("**"):
                 out.append(f"<strong>{escape(token[2:-2])}</strong>")
@@ -148,32 +152,32 @@ def build_context(bundle: ReportBundle, *, report_dir: Path) -> dict:
     ctx: dict = {
         "b": b, "rep": rep, "status_draft": b.status != "accepted", "disclaimer": DISCLAIMER,
         "risk": _risk_style(style.RISK_STYLE, rep.overall_risk), "page_size": "A4", "icons_license": icons.LICENSE,
-        "style": style, "rich": r.rich, "md": r.markdown,
+        "style": style, "rich": r.rich, "md": r.markdown, "cite_links": r.cite_links,
     }
+    c = b.counts
     ctx["meta_rows"] = [
         ("Case", b.case_id), ("Report version", f"v{b.version}"), ("Date", b.generated),
         ("Status", "Accepted by reviewer" if b.status == "accepted" else "Draft – pending human review"),
         ("Prepared by", f"{b.organisation} multi-agent system (AI-assisted)"),
-        ("Evidence base", f"{b.counts.get('sources', 0)} archived sources · {b.counts.get('evidence', 0)} "
-                          f"verified quotes · {len(b.cited_findings())} cited findings"),
+        ("Evidence base", f"{c.get('sources', 0)} archived sources · {c.get('references', 0)} references "
+                          f"({c.get('excerpts', 0)} excerpts) · {len(b.citation_order())} cited"),
     ]
 
     ctx["exec"] = {**section("exec", "Executive summary", "file-text"), "figures": figures_for("executive_summary")}
 
     glance = []
-    if brief := b.brief:
+    if scope := b.scope:
         rows = [
-            ("building", "Legal name", brief.subject_name), ("briefcase", "Entity type", brief.entity_type),
-            ("map-pin", "Jurisdiction / HQ", " · ".join(x for x in (brief.jurisdiction, brief.headquarters) if x)),
-            ("factory", "Industry", brief.industry), ("globe", "Website", brief.website),
-            ("hash", "Identifiers", ", ".join(f"{i.scheme}: {i.value}" for i in brief.identifiers[:6])),
-            ("tag", "Aliases", ", ".join(a.name for a in brief.aliases[:8])),
+            ("building", "Legal name", scope.subject_name), ("briefcase", "Entity type", scope.entity_type),
+            ("map-pin", "Jurisdiction / HQ", " · ".join(x for x in (scope.jurisdiction, scope.headquarters) if x)),
+            ("factory", "Industry", scope.industry), ("globe", "Website", scope.website),
+            ("hash", "Identifiers", ", ".join(f"{i.scheme}: {i.value}" for i in scope.identifiers[:6])),
+            ("tag", "Aliases", ", ".join(a.name for a in scope.aliases[:8])),
             ("network", "Related entities", "; ".join(f"{x.name} ({x.relation.replace('_', ' ')})"
-                                                     for x in brief.related_entities[:8])),
+                                                     for x in scope.related_entities[:8])),
         ]
         glance = [{"icon": i, "label": l, "value": v} for i, l, v in rows if v]
-    ctx["glance"] = ({**section("glance", "Subject at a glance", "building"), "rows": glance,
-                      "sources": ", ".join(b.brief.source_ids) if b.brief else ""} if glance else None)
+    ctx["glance"] = {**section("glance", "Subject at a glance", "building"), "rows": glance} if glance else None
 
     risks = [rep.key_risks[i] for i in risk_order(rep)]
     ctx["risks"] = ({**section("risks", "Key risks", "shield-exclamation-point"),
@@ -190,68 +194,61 @@ def build_context(bundle: ReportBundle, *, report_dir: Path) -> dict:
     tl_figs = figures_for("timeline")
     ctx["timeline"] = ({**section("timeline", "Timeline", "calendar-clock"), "rows": rep.timeline,
                         "figures": tl_figs} if rep.timeline or tl_figs else None)
-    ctx["gaps"] = (section("gaps", "Information gaps and limitations", "file-search")
+    ctx["gaps"] = (section("gaps", "Unverified points and limitations", "file-search")
                    if rep.information_gaps else None)
 
-    findings = b.cited_findings()
-    ctx["evidence"] = None
-    if findings:
-        items = []
-        for f in findings:
-            quotes = []
-            for eid in f.evidence_ids:
-                ev = b.evidence.get(eid)
-                if ev is None:
-                    continue
-                text = " ".join(ev.quote.split())
-                quotes.append({"ev": ev, "src": b.sources.get(ev.source_id),
-                               "text": text[:500] + ("…" if len(text) > 500 else "")})
-            items.append({"f": f, "quotes": quotes})
-        ctx["evidence"] = {**section("appendix-a", "Appendix A – Evidence index", "badge-check"), "items": items}
+    items = []
+    for no, ref, src in b.cited():
+        if src is None:
+            continue
+        primary = next((a.primary for a in reversed(ref.assessments) if a.primary is not None), None)
+        tags = [src.site, src.tier.replace("_", " "), f"reliability: {R.reliability(ref)}"]
+        if primary is not None:
+            tags.append("primary source" if primary else "secondary source")
+        excerpts = []
+        for e in ref.excerpts[:3]:
+            text = " ".join(e.text.split())
+            excerpts.append({"text": text[:500] + ("…" if len(text) > 500 else ""), "page": e.page, "kind": e.kind})
+        items.append({"no": no, "n": ref.n, "apa": R.apa(src), "tags": " · ".join(tags), "excerpts": excerpts,
+                      "assessment": ref.assessments[-1].text if ref.assessments else ""})
+    ctx["refs"] = ({**section("appendix-a", "Appendix A – References", "badge-check"), "items": items}
+                   if items else None)
 
-    sources = b.used_sources()
-    ctx["sources"] = ({**section("appendix-b", "Appendix B – Sources", "newspaper"), "rows": sources}
-                      if sources else None)
+    ctx["questions"] = ({**section("appendix-b", "Appendix B – Questions examined", "list-checks"),
+                         "rows": b.questions} if b.questions else None)
 
     ctx["figures_appendix"] = None
     if b.figures:
-        dps, seen = [], set()
-        for fig in b.figures:
-            for d in fig.datapoint_ids:
-                dp = b.datapoints.get(d)
-                if dp and d not in seen:
-                    seen.add(d)
-                    ev = b.evidence.get(dp.evidence_id)
-                    dps.append({"d": dp, "value": f"{compact_number(dp.value)} {dp.unit}",
-                                "source_id": ev.source_id if ev else ""})
         prov = []
         for fig in b.figures:
             asset = b.assets.get(fig.asset_id)
             prov.append({"fig": fig, "asset": asset, "credit": b.figure_credit(fig),
                          "kind": "chart produced in the analysis sandbox" if fig.origin == "sandbox"
-                         else "chart rendered from verified data"})
-        ctx["figures_appendix"] = {**section("appendix-c", "Appendix C – Data, figures and image credits", "image"),
-                                   "figures": figures_for("appendix"), "datapoints": dps, "provenance": prov}
+                         else "chart rendered from referenced data"})
+        ctx["figures_appendix"] = {**section("appendix-c", "Appendix C – Figures and image credits", "image"),
+                                   "figures": figures_for("appendix"), "provenance": prov}
 
-    c = b.counts
     models = sorted({m["model"] for m in b.models if m.get("model")})
     ctx["method"] = {**section("appendix-d", "Appendix D – Methodology and responsible-AI statement", "scale"),
                      "items": [
-        "**Process.** A multi-agent workflow scoped the subject (research brief, confirmed by a human), "
-        f"planned {c.get('tasks', 0)} research task(s), ran researcher ⇄ critic loops on public web sources, "
-        "fact-checked the findings and drafted this report, which a human reviews before acceptance.",
-        f"**Evidence discipline.** {c.get('sources', 0)} pages were archived; {c.get('evidence', 0)} verbatim quotes "
-        "were recorded and verified against the archived text. Findings without verifiable quotes were discarded "
-        f"({c.get('supported', 0)} supported, {c.get('partial', 0)} partially supported, {c.get('rejected', 0)} rejected "
-        "by the fact-checker). Every citation [F#] links to Appendix A.",
-        "**Figures.** Charts are rendered by deterministic code from verified datapoints and findings only "
-        "(bars start at zero, single axis, labelled units); each figure lists its data and sources in Appendix C. "
-        "Screenshots show the archived source with the quoted passage highlighted at capture time.",
+        "**Process.** A clarify agent agreed the subject and the questions with the requester. A supervisor agent "
+        f"then directed {c.get('tasks', 0)} research task(s), recorded observations, hypotheses and conclusions "
+        f"({c.get('claims', 0)} claims) and tested the explanations that matter for the decision; a reviewer agent "
+        f"challenged its reasoning ({c.get('reviews', 0)} review comments). A writer agent drafted this report, "
+        "which a human reviews before acceptance.",
+        f"**Evidence.** {c.get('sources', 0)} sources were archived; research agents recorded {c.get('references', 0)} "
+        f"references with {c.get('excerpts', 0)} excerpts. Quoted excerpts were matched against the archived text; "
+        "each reference carries an assessment of provenance, independence, consistency and timeliness. Citations "
+        "[n] link to Appendix A. Conclusions that go beyond a single source are inferences drawn from the cited "
+        "references and are worded with corresponding confidence.",
+        "**Figures.** Charts are rendered by deterministic code; every charted value is checked against the "
+        "reference it cites (bars start at zero, single axis, labelled units). Screenshots show the source page "
+        "with the quoted passage highlighted at capture time.",
         "**Images.** External images are limited to openly licensed Wikimedia Commons files with attribution; "
         "images of identifiable people are excluded by default.",
         "**Limitations.** Public sources only; no access to registries behind paywalls, court dockets or "
         "non-public information. Absence of adverse information is not evidence of absence. Language models "
-        "can misread sources; material findings must be verified against primary records.",
+        "can misread sources; material points must be verified against primary records.",
         "**AI disclosure.** This document was generated by an AI-assisted system"
         + (f" (models: {', '.join(models)})" if models else "") + ". It is a preliminary screening tool and "
         "does not constitute legal, financial or investment advice.",

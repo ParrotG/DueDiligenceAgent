@@ -3,11 +3,12 @@
 Every page an agent fetches is archived here once and becomes citable:
 
 * the extracted text is written to ``data/cases/<case>/library/<S#>.txt``
-  (plus ``<S#>.json`` metadata) so humans and sandboxed agents can read it;
+  (plus ``<S#>.json`` metadata, ``<S#>.links.json`` hyperlinks of web pages and ``<S#>.pdf``
+  for PDFs) so humans and sandboxed agents can read it;
 * the text is indexed in the SQLite FTS5 table ``source_fts`` for BM25 search;
 * :meth:`DocumentLibrary.locate_quote` verifies that a quote really occurs in an
   archived source — the deterministic anti-hallucination check used when
-  agents record evidence and when the verifier re-checks findings.
+  agents record reference excerpts.
 """
 
 from __future__ import annotations
@@ -92,6 +93,10 @@ class DocumentLibrary:
         folder = self._dir(case_id)
         text_path = folder / f"{source_id}.txt"
         text_path.write_text(doc.text, "utf-8")
+        if doc.links:
+            (folder / f"{source_id}.links.json").write_text(json.dumps(doc.links, ensure_ascii=False), "utf-8")
+        if doc.pdf is not None:
+            (folder / f"{source_id}.pdf").write_bytes(doc.pdf)
         rec = SourceRecord(
             id=source_id,
             case_id=case_id,
@@ -106,6 +111,9 @@ class DocumentLibrary:
             tier=classify_source(doc.final_url),
             path=str(text_path),
             chars=len(doc.text),
+            author=(doc.author or "").strip()[:200],
+            pages=doc.pages,
+            links=len(doc.links),
             added_by=added_by,
         )
         (folder / f"{source_id}.json").write_text(
@@ -119,6 +127,14 @@ class DocumentLibrary:
         return rec, True
 
     # ----------------------------------------------------------------- read
+    def links(self, case_id: str, source_id: str) -> list[dict]:
+        path = self._dir(case_id) / f"{source_id}.links.json"
+        return json.loads(path.read_text("utf-8")) if path.exists() else []
+
+    def pdf_bytes(self, case_id: str, source_id: str) -> bytes | None:
+        path = self._dir(case_id) / f"{source_id}.pdf"
+        return path.read_bytes() if path.exists() else None
+
     def text(self, case_id: str, source_id: str) -> str:
         rec = self.store.get_source(case_id, source_id)
         if rec is None:

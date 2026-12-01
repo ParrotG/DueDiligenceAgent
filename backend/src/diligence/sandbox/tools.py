@@ -24,14 +24,14 @@ from agents.tool import Tool
 
 _INSTRUCTIONS = """\
 ## Sandbox workspace tools
-The workspace contains `library/` (archived sources: S#.txt text + S#.json metadata, a read-only
-copy of the case library) and `work/` (your scratch space; files there are kept for audit).
+The workspace contains `library/` (archived sources: S#.txt text, S#.json metadata, S#.links.json
+hyperlinks and S#.pdf original PDFs; a read-only copy of the case library) and `work/` (your scratch space; files there are kept for audit).
 - `run_python(code)`: run Python 3 (pandas, numpy, pypdf, bs4, rapidfuzz available) for parsing,
   counting, comparing figures or scanning many sources. Print what you need; output is truncated.
 - `read_file` / `write_file` / `list_files`: inspect and save files (write under `work/`).
 - `sync_library()`: pull sources archived after the sandbox started (e.g. by fetch_page).
 - `exec_command`: shell (grep/rg, jq, pdftotext...). There is NO internet inside the sandbox.
-Use the sandbox only when computation helps; evidence must still be recorded with record_evidence.
+Use the sandbox only when computation helps; references must still be recorded with record_reference.
 """
 
 

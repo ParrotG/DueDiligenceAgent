@@ -28,11 +28,11 @@ export function NewCaseDialog() {
       setRequest("");
     },
   });
-  const outOfScope = create.error instanceof ApiError && create.error.status === 422;
+  const outOfScope = create.error instanceof ApiError && create.error.status === 422;  // request rejected by validation
 
   return (
     <Dialog open={open} onOpenChange={(v) => { setOpen(v); create.reset(); }} title="New investigation"
-            description="Describe the organisation and what you need to know. The intake agent checks the request first."
+            description="Name the organisation and what the investigation is for. The clarify agent scopes the subject and proposes the questions to answer."
             footer={<>
               <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
               <Button variant="primary" disabled={request.trim().length < 3} loading={create.isPending}
@@ -54,7 +54,7 @@ export function NewCaseDialog() {
           <Switch checked={auto} onChange={setAuto} label="Run without checkpoints" />
           <span className="text-[12.5px]">
             <span className="font-medium">Run without checkpoints</span>
-            <span className="block text-ink-2">Skip brief / plan / report review. You can still annotate the final report and request a revision.</span>
+            <span className="block text-ink-2">Accept the proposed questions and the report without stopping. You can still annotate the final report and request a revision.</span>
           </span>
         </label>
         {outOfScope ? (

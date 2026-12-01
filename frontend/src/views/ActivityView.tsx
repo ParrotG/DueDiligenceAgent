@@ -136,8 +136,10 @@ function Item({ item }: { item: LaneItem }) {
 const KIND_STYLE: Record<string, string> = {
   error: "bg-critical-soft text-critical", warning: "bg-warning-soft text-[#8a6100]",
   human: "bg-accent-soft text-accent", interrupt: "bg-warning-soft text-[#8a6100]", stage: "bg-ink text-white",
-  report_ready: "bg-good-soft text-[#08791a]", brief_ready: "bg-good-soft text-[#08791a]",
-  plan_ready: "bg-good-soft text-[#08791a]", verified: "bg-good-soft text-[#08791a]", task_done: "bg-good-soft text-[#08791a]",
+  report_ready: "bg-good-soft text-[#08791a]", scope_ready: "bg-good-soft text-[#08791a]",
+  task_done: "bg-good-soft text-[#08791a]", reference: "bg-good-soft text-[#08791a]",
+  supervisor: "bg-accent text-white", progress: "bg-accent-soft text-accent", board: "bg-accent-soft text-accent",
+  user_question: "bg-warning-soft text-[#8a6100]", reference_rejected: "bg-warning-soft text-[#8a6100]",
 };
 
 function EventLog({ events }: { events: CaseEvent[] }) {

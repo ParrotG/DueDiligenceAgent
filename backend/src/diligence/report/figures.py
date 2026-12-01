@@ -1,19 +1,19 @@
-"""Figure creation from verified case data (shared by the illustrator tools and the fallback).
+"""Figure creation from case data (shared by the illustrator tools and the fallback).
 
-Each function renders a chart from records that are already traced to evidence and stores it
-as a :class:`~diligence.schemas.FigureRecord` (G#) under ``figures/v<report>/``.
+Every chart is traced to references [n]: timeline events and structure edges name the
+references they come from, and metric-chart values must be stated in the referenced source
+(checked against the reference's excerpts and the archived text). Figures are stored as
+:class:`~diligence.schemas.FigureRecord` (G#) under ``figures/v<report>/``.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+import re
 from pathlib import Path
 
-from ..schemas import FigureRecord, FinalReport, ResearchBrief
+from ..schemas import CaseScope, FigureRecord, FinalReport
 from . import charts
-
-USABLE = ("supported", "partial")
 
 
 def figures_dir(services, case_id: str, version: int) -> Path:
@@ -44,99 +44,125 @@ def _dpi(services) -> int:
     return services.settings.report.figure_dpi
 
 
+def _known_refs(services, case_id: str, nums) -> list[int]:
+    known = services.store.reference_numbers(case_id)
+    out = []
+    for n in nums or []:
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            continue
+        if n in known and n not in out:
+            out.append(n)
+    return out
+
+
+# --------------------------------------------------------------------------- numbers
+_SCALES = {"trillion": 1e12, "tn": 1e12, "billion": 1e9, "bn": 1e9, "b": 1e9, "million": 1e6,
+           "mn": 1e6, "mln": 1e6, "m": 1e6, "thousand": 1e3, "k": 1e3}
+_NUMBER = re.compile(
+    r"(?P<neg>[-−(])?\s?(?:[A-Z]{0,3}\$|[$€£¥])?\s?(?P<num>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?P<dec>\d+))?\)?"
+    r"\s?(?P<scale>trillion|billion|million|thousand|tn|bn|mln|mn|[bmk])?(?![a-z])", re.IGNORECASE)
+
+
+def numbers_in(text: str) -> list[float]:
+    """All numeric values stated in ``text``, also expanded by their scale word (e.g. 1.2 billion)."""
+    values: list[float] = []
+    for m in _NUMBER.finditer(text or ""):
+        base = float(m.group("num").replace(",", "") + ("." + m.group("dec") if m.group("dec") else ""))
+        cands = [base]
+        if scale := m.group("scale"):
+            cands.append(base * _SCALES[scale.lower()])
+        if m.group("neg"):
+            cands += [-c for c in cands]
+        values.extend(cands)
+    return values
+
+
+def value_in_text(value: float, text: str) -> bool:
+    for n in numbers_in(text):
+        for cand in (n, abs(n)):
+            if abs(abs(value) - cand) <= max(1e-9, abs(cand) * 0.005):
+                return True
+    return False
+
+
+def value_in_reference(services, case_id: str, n: int, value: float) -> bool:
+    """True if ``value`` is stated in reference [n] (its excerpts, else the archived source text)."""
+    ref = services.store.get_reference(case_id, int(n))
+    if ref is None:
+        return False
+    if any(value_in_text(value, e.text) for e in ref.excerpts):
+        return True
+    try:
+        return value_in_text(value, services.library.text(case_id, ref.source_id))
+    except KeyError:
+        return False
+
+
 # --------------------------------------------------------------------------- timeline
 async def timeline_figure(services, case_id: str, version: int, events: list[dict], *, title: str,
                           created_by: str) -> FigureRecord:
-    """``events``: [{"date", "label", "finding_ids": [...]}]."""
-    known = {f.id for f in services.store.list_findings(case_id, statuses=USABLE)}
-    fids = list(dict.fromkeys(f for e in events for f in e.get("finding_ids", []) if f in known))
+    """``events``: [{"date", "label", "refs": [n, ...]}]."""
+    for e in events:
+        e["refs"] = _known_refs(services, case_id, e.get("refs"))
+    refs = list(dict.fromkeys(n for e in events for n in e["refs"]))
     r = await _render(charts.timeline, events, title=title, dpi=_dpi(services))
     return save_figure_png(
-        services, case_id, version, r.png, kind="timeline", title=title, finding_ids=fids,
+        services, case_id, version, r.png, kind="timeline", title=title, refs=refs,
         spec={"events": events}, review="; ".join(r.warnings), created_by=created_by,
     )
 
 
 def report_timeline_events(report: FinalReport) -> list[dict]:
-    return [{"date": t.date, "label": t.event, "finding_ids": t.finding_ids} for t in report.timeline]
-
-
-# --------------------------------------------------------------------------- risk overview
-def risk_rows(services, case_id: str) -> tuple[list[dict], list[str]]:
-    dims = {t["id"]: t["task"].dimension for t in services.store.list_tasks(case_id)}
-    counts: dict[str, dict[str, int]] = defaultdict(lambda: {"high": 0, "medium": 0, "low": 0})
-    ids = []
-    for f in services.store.list_findings(case_id, statuses=USABLE):
-        if not f.risk_flag:
-            continue
-        area = dims.get(f.task_id, "other").replace("_", " ").strip().capitalize() or "Other"
-        counts[area][f.significance if f.significance in ("high", "medium", "low") else "low"] += 1
-        ids.append(f.id)
-    rows = [{"area": a, **c} for a, c in counts.items()]
-    rows.sort(key=lambda r: (-r["high"], -r["medium"], -r["low"], r["area"]))
-    return rows, ids
-
-
-async def risk_figure(services, case_id: str, version: int, *, created_by: str,
-                      title: str = "Risk-flagged findings by area and significance") -> FigureRecord:
-    rows, ids = risk_rows(services, case_id)
-    r = await _render(charts.risk_heatmap, rows, title=title, dpi=_dpi(services))
-    return save_figure_png(
-        services, case_id, version, r.png, kind="risk_overview", title=title, finding_ids=ids,
-        spec={"rows": rows}, created_by=created_by,
-    )
+    return [{"date": t.date, "label": t.event, "refs": list(t.refs)} for t in report.timeline]
 
 
 # --------------------------------------------------------------------------- metrics
-def metric_series(datapoints) -> tuple[list[dict], str, list[str]]:
-    units = {d.unit.strip().lower() for d in datapoints}
-    if len(units) > 1:
-        raise charts.ChartError(
-            f"datapoints have different units {sorted(units)}; chart one unit at a time (no dual axes)"
-        )
-    groups: dict[str, dict[str, float]] = {}
-    warnings = []
-    for d in datapoints:
-        name = d.metric + (f" ({d.entity})" if d.entity else "")
-        series = groups.setdefault(name, {})
-        if d.period in series:
-            warnings.append(f"duplicate {name} {d.period}: kept {d.id if series[d.period] == d.value else 'first value'}")
-            continue
-        series[d.period] = d.value
-    out = [{"name": n, "points": [{"period": p, "value": v} for p, v in pts.items()]} for n, pts in groups.items()]
-    return out, datapoints[0].unit if datapoints else "", warnings
-
-
-async def metric_figure(services, case_id: str, version: int, datapoint_ids: list[str], *, title: str,
+async def metric_figure(services, case_id: str, version: int, series: list[dict], *, unit: str, title: str,
                         chart: str = "bar", created_by: str) -> FigureRecord:
-    dps = services.store.list_datapoints(case_id, datapoint_ids)
-    missing = sorted(set(datapoint_ids) - {d.id for d in dps})
-    if missing:
-        raise charts.ChartError(f"unknown datapoint ids: {missing}")
-    if not dps:
-        raise charts.ChartError("no datapoints given")
-    series, unit, warnings = metric_series(dps)
-    r = await _render(charts.metric_chart, series, unit=unit, title=title,
+    """``series``: [{"name", "points": [{"period", "value", "ref"}]}] – one unit; every value must be
+    stated in its reference."""
+    if not series:
+        raise charts.ChartError("no series given")
+    if not unit.strip():
+        raise charts.ChartError("unit is required (e.g. 'SGD million')")
+    refs: list[int] = []
+    problems: list[str] = []
+    clean = []
+    for s in series:
+        name = str(s.get("name") or "").strip()
+        pts = []
+        for p in s.get("points") or []:
+            period, value, ref = str(p.get("period") or "").strip(), p.get("value"), p.get("ref")
+            try:
+                value = float(value)
+                ref = int(ref)
+            except (TypeError, ValueError):
+                problems.append(f"{name} {period}: value and ref must be numbers")
+                continue
+            if not period:
+                problems.append(f"{name}: a point without period")
+                continue
+            if not value_in_reference(services, case_id, ref, value):
+                problems.append(f"{name} {period}: {value:g} is not stated in reference [{ref}]")
+                continue
+            pts.append({"period": period, "value": value})
+            refs.append(ref)
+        if not name or not pts:
+            continue
+        clean.append({"name": name, "points": pts})
+    if problems:
+        raise charts.ChartError("; ".join(problems[:6]) + ("" if len(problems) <= 6 else f" (+{len(problems) - 6} more)")
+                                + ". Use values exactly as stated in the reference (read_reference / read_pdf_pages).")
+    if not clean:
+        raise charts.ChartError("no valid points")
+    r = await _render(charts.metric_chart, clean, unit=unit, title=title,
                       chart="line" if chart == "line" else "bar", dpi=_dpi(services))
     return save_figure_png(
-        services, case_id, version, r.png, kind="metric_chart", title=title,
-        datapoint_ids=[d.id for d in dps], spec={"chart": chart, "unit": unit, "series": series},
-        review="; ".join(warnings + r.warnings), created_by=created_by,
+        services, case_id, version, r.png, kind="metric_chart", title=title, refs=list(dict.fromkeys(refs)),
+        spec={"chart": chart, "unit": unit, "series": clean}, review="; ".join(r.warnings), created_by=created_by,
     )
-
-
-def metric_groups(services, case_id: str) -> list[list[str]]:
-    """Datapoint id groups that make a sensible chart (same metric & unit, >= 2 periods)."""
-    groups: dict[tuple, list] = defaultdict(list)
-    for d in services.store.list_datapoints(case_id):
-        groups[(d.metric.strip().lower(), d.unit.strip().lower(), d.entity.strip().lower())].append(d)
-    out = []
-    for dps in groups.values():
-        periods = {d.period for d in dps}
-        if len(periods) >= 2:
-            out.append([d.id for d in dps])
-    out.sort(key=len, reverse=True)
-    return out
 
 
 # --------------------------------------------------------------------------- structure
@@ -144,10 +170,10 @@ STRUCTURE_RELATIONS = {"parent": "parent", "major_shareholder": "shareholder", "
                        "affiliate": "affiliate"}
 
 
-def structure_from_brief(brief: ResearchBrief) -> tuple[list[dict], list[dict]]:
-    nodes = [{"id": "subject", "label": brief.subject_name, "kind": "subject"}]
+def structure_from_scope(scope: CaseScope) -> tuple[list[dict], list[dict]]:
+    nodes = [{"id": "subject", "label": scope.subject_name, "kind": "subject"}]
     edges = []
-    for i, r in enumerate(brief.related_entities):
+    for i, r in enumerate(scope.related_entities):
         kind = STRUCTURE_RELATIONS.get(r.relation)
         if kind is None:
             continue
@@ -155,26 +181,24 @@ def structure_from_brief(brief: ResearchBrief) -> tuple[list[dict], list[dict]]:
         nodes.append({"id": nid, "label": r.name, "kind": kind})
         label = r.detail or r.relation.replace("_", " ")
         if kind in ("parent", "shareholder"):
-            edges.append({"from": nid, "to": "subject", "label": label, "finding_ids": []})
-        elif kind == "subsidiary":
-            edges.append({"from": "subject", "to": nid, "label": label, "finding_ids": []})
+            edges.append({"from": nid, "to": "subject", "label": label, "refs": []})
         else:
-            edges.append({"from": "subject", "to": nid, "label": label, "finding_ids": []})
+            edges.append({"from": "subject", "to": nid, "label": label, "refs": []})
     return nodes, edges
 
 
 async def structure_figure(services, case_id: str, version: int, nodes: list[dict], edges: list[dict], *,
                            title: str, created_by: str) -> FigureRecord:
-    usable = {f.id for f in services.store.list_findings(case_id, statuses=USABLE)}
-    fids = []
+    refs: list[int] = []
     for e in edges:
-        cited = [f for f in e.get("finding_ids", []) if f in usable]
+        cited = _known_refs(services, case_id, e.get("refs"))
+        e["refs"] = cited
         e["verified"] = bool(cited)
-        fids.extend(cited)
+        refs.extend(cited)
     r = await _render(charts.structure, nodes, edges, title=title, dpi=_dpi(services))
     return save_figure_png(
         services, case_id, version, r.png, kind="ownership_structure", title=title,
-        finding_ids=list(dict.fromkeys(fids)), spec={"nodes": nodes, "edges": edges},
+        refs=list(dict.fromkeys(refs)), spec={"nodes": nodes, "edges": edges},
         review="; ".join(r.warnings), created_by=created_by,
     )
 
@@ -189,8 +213,6 @@ def default_section(kind: str, report: FinalReport) -> str:
 
     if kind == "timeline":
         return "timeline"
-    if kind == "risk_overview":
-        return "key_risks"
     if kind == "ownership_structure":
         return find("owner", "structure", "control", "identity", "profile", "corporate") or "executive_summary"
     if kind == "metric_chart":
@@ -199,8 +221,8 @@ def default_section(kind: str, report: FinalReport) -> str:
 
 
 async def standard_figures(services, case_id: str, version: int, report: FinalReport,
-                           brief: ResearchBrief | None, *, emit=None) -> list[FigureRecord]:
-    """Deterministic baseline figures drawn from verified data (no LLM involved)."""
+                           scope: CaseScope | None, *, emit=None) -> list[FigureRecord]:
+    """Deterministic baseline figures (no LLM involved): timeline and scoping structure."""
     made: list[FigureRecord] = []
 
     async def attempt(label: str, coro) -> None:
@@ -216,18 +238,10 @@ async def standard_figures(services, case_id: str, version: int, report: FinalRe
     if sum(1 for t in report.timeline if charts.parse_date(t.date)) >= 3:
         await attempt("timeline", timeline_figure(services, case_id, version, report_timeline_events(report),
                                                   title="Key events", created_by="standard"))
-    rows, _ = risk_rows(services, case_id)
-    if sum(r["high"] + r["medium"] + r["low"] for r in rows) >= 2:
-        await attempt("risk overview", risk_figure(services, case_id, version, created_by="standard"))
-    if brief is not None:
-        nodes, edges = structure_from_brief(brief)
+    if scope is not None:
+        nodes, edges = structure_from_scope(scope)
         if edges:
             await attempt("structure", structure_figure(
                 services, case_id, version, nodes, edges, title="Group and control structure (scoping view)",
                 created_by="standard"))
-    for ids in metric_groups(services, case_id)[: services.settings.report.max_metric_charts]:
-        dp = services.store.list_datapoints(case_id, ids[:1])[0]
-        await attempt("metric", metric_figure(
-            services, case_id, version, ids, title=f"{dp.metric}" + (f" ({dp.entity})" if dp.entity else ""),
-            chart="bar", created_by="standard"))
     return made

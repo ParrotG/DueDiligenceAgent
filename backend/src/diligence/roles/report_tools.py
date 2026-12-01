@@ -1,4 +1,4 @@
-"""Tools of the illustrator agent: charts from verified data, visual review, evidence
+"""Tools of the illustrator agent: charts from reference data, visual review, evidence
 screenshots and licence-checked reference images.
 
 Visual review (``inspect_figure``) uses the configured vision service:
@@ -52,7 +52,7 @@ def _fig_desc(fig) -> str:
 
 
 def _fig_line(fig) -> str:
-    data = ", ".join(fig.datapoint_ids or fig.finding_ids)[:80]
+    data = "".join(f"[{n}]" for n in fig.refs)[:80]
     return (f"{fig.id} [{fig.kind}] '{fig.title}' {fig.width}x{fig.height}px status={fig.status}"
             + (f" section={fig.section}" if fig.section else "") + (f" data={data}" if data else "")
             + (f"\n    notes: {fig.review[:300]}" if fig.review else ""))
@@ -67,37 +67,21 @@ async def list_figures(ctx: RunContextWrapper[AgentContext]) -> str:
 
 
 @function_tool
-async def list_datapoints(ctx: RunContextWrapper[AgentContext], metric_filter: str = "") -> str:
-    """List verified quantitative datapoints (D#) recorded by researchers.
-
-    Args:
-        metric_filter: Optional case-insensitive substring of the metric name.
-    """
-    c = ctx.context
-    dps = [d for d in c.services.store.list_datapoints(c.case_id)
-           if metric_filter.lower() in d.metric.lower()]
-    if not dps:
-        return "No datapoints recorded" + (f" matching {metric_filter!r}." if metric_filter else ".")
-    return "\n".join(f"{d.id}: {d.metric}{' (' + d.entity + ')' if d.entity else ''} | {d.period} | "
-                     f"{d.value:g} {d.unit} | evidence {d.evidence_id}" for d in dps)
-
-
-@function_tool
 async def make_chart(ctx: RunContextWrapper[AgentContext], kind: str, title: str, spec_json: str) -> str:
-    """Render a chart from verified case data with the house style. Returns a new figure id (G#).
+    """Render a chart from reference data with the house style. Returns a new figure id (G#).
 
     Args:
-        kind: One of "timeline", "metric_chart", "ownership_structure", "risk_overview".
+        kind: One of "timeline", "metric_chart", "ownership_structure".
         title: Short chart title (sentence case, include the period/unit context if useful).
         spec_json: JSON object, depending on kind:
-            timeline: {"events": [{"date": "2019-05", "label": "...", "finding_ids": ["F3"]}]}
+            timeline: {"events": [{"date": "2019-05", "label": "...", "refs": [3]}]}
                       ({} = use the report timeline)
-            metric_chart: {"datapoint_ids": ["D1", "D2", ...], "chart": "bar" | "line"}
-                          (one unit only; series are grouped by metric; bars start at zero)
+            metric_chart: {"unit": "SGD million", "chart": "bar" | "line", "series": [{"name": "Revenue",
+                          "points": [{"period": "FY2021", "value": 812.4, "ref": 7}, ...]}]}
+                          (one unit only; every value must be stated in its reference; bars start at zero)
             ownership_structure: {"nodes": [{"id": "a", "label": "Name", "kind": "subject|parent|
                       shareholder|subsidiary|affiliate|person"}], "edges": [{"from": "a", "to": "b",
-                      "label": "51%", "finding_ids": ["F2"]}]}  (edges without findings are dashed)
-            risk_overview: {} (counts of risk-flagged findings by area and significance)
+                      "label": "51%", "refs": [2]}]}  (edges without references are drawn dashed)
     """
     c = ctx.context
     try:
@@ -112,13 +96,12 @@ async def make_chart(ctx: RunContextWrapper[AgentContext], kind: str, title: str
             events = spec.get("events") or F.report_timeline_events(c.scratch["report"])
             fig = await F.timeline_figure(svc, c.case_id, v, events, title=title, created_by=by)
         elif kind == "metric_chart":
-            fig = await F.metric_figure(svc, c.case_id, v, list(spec.get("datapoint_ids") or []), title=title,
+            fig = await F.metric_figure(svc, c.case_id, v, list(spec.get("series") or []),
+                                        unit=str(spec.get("unit") or ""), title=title,
                                         chart=spec.get("chart", "bar"), created_by=by)
         elif kind == "ownership_structure":
             fig = await F.structure_figure(svc, c.case_id, v, list(spec.get("nodes") or []),
                                            list(spec.get("edges") or []), title=title, created_by=by)
-        elif kind == "risk_overview":
-            fig = await F.risk_figure(svc, c.case_id, v, title=title, created_by=by)
         else:
             return f"Unknown kind {kind!r}."
     except charts.ChartUnavailable as exc:
@@ -166,51 +149,46 @@ async def inspect_figure(ctx: RunContextWrapper[AgentContext], figure_id: str, f
 
 
 @function_tool
-async def capture_screenshot(ctx: RunContextWrapper[AgentContext], evidence_id: str, title: str) -> str:
-    """Show a key evidence quote visually: a screenshot of the live source page with the quote
-    highlighted, or (if the page is a PDF, has changed or cannot be captured) an evidence card
-    rendered from the archived source text with the quote highlighted.
+async def capture_screenshot(ctx: RunContextWrapper[AgentContext], ref: int, title: str, excerpt: int = 1) -> str:
+    """Show a key passage visually: a screenshot of the live source page with the quote
+    highlighted, or (for PDFs, changed or blocked pages) an excerpt card from the archived text.
 
     Args:
-        evidence_id: E# id (prefer evidence behind high-severity findings from official/major media).
-        title: Short figure title, e.g. "Regulator's statement on the 2020 investigation".
+        ref: Reference number n of [n] (prefer primary, high-reliability sources behind key risks).
+        title: Short figure title.
+        excerpt: Which quote of the reference (1 = first).
     """
     c = ctx.context
     limit = c.services.settings.report.evidence_screenshots
-    used = c.scratch.get("screenshots", 0)
-    if used >= limit:
+    if c.scratch.get("screenshots", 0) >= limit:
         return f"Evidence figure limit reached ({limit})."
-    eid = evidence_id.strip()
-    if not c.services.store.get_evidence(c.case_id, [eid]):
-        return f"Unknown evidence id {eid}."
-    c.scratch["screenshots"] = used + 1
-    fids = [f.id for f in c.services.store.list_findings(c.case_id, statuses=F.USABLE) if eid in f.evidence_ids]
-    case_dir = c.services.settings.case_dir(c.case_id)
+    if c.services.store.get_reference(c.case_id, int(ref)) is None:
+        return f"Unknown reference [{ref}]."
+    c.scratch["screenshots"] = c.scratch.get("screenshots", 0) + 1
     reason = ""
     try:
-        asset, found = await I.capture_evidence_screenshot(c.services, c.case_id, eid)
+        asset, found = await I.capture_evidence_screenshot(c.services, c.case_id, int(ref), int(excerpt))
         if found:
             fig = F.save_figure_png(
-                c.services, c.case_id, c.report_version, (case_dir / asset.path).read_bytes(),
-                kind="evidence_screenshot", title=title, asset_id=asset.id, finding_ids=fids,
-                source_ids=[asset.source_id], origin="external", created_by=c.agent_label,
+                c.services, c.case_id, c.report_version, _as_png(c.services.settings.case_dir(c.case_id) / asset.path),
+                kind="evidence_screenshot", title=title, asset_id=asset.id, refs=[int(ref)],
+                origin="external", created_by=c.agent_label, spec={"ref": int(ref), "excerpt": int(excerpt)},
             )
-            return f"Created {fig.id}: live-page screenshot with the quote highlighted ({asset.id}). Inspect it."
-        asset.status, asset.review = "rejected", "quote not located on the live page"
-        c.services.store.save_asset(asset)
-        reason = "the quote was not found on the live page"
-    except Exception as exc:
-        reason = f"live capture unavailable ({type(exc).__name__}: {str(exc)[:120]})"
+            return f"Created {fig.id}: screenshot of the live page with the passage highlighted. Inspect it."
+        reason = "passage not found on the live page"
+    except Exception as exc:  # noqa: BLE001 - fall back to the archived text
+        reason = f"{type(exc).__name__}: {exc}"[:160]
     try:
-        png, sid = await asyncio.to_thread(I.evidence_excerpt_png, c.services, c.case_id, eid)
-    except Exception as exc:
-        return f"Evidence figure failed: {reason}; excerpt card failed: {exc}"
+        png, sid = await asyncio.to_thread(I.evidence_excerpt_png, c.services, c.case_id, int(ref), int(excerpt))
+    except Exception as exc:  # noqa: BLE001
+        return f"Could not show [{ref}]: {exc}"
     fig = F.save_figure_png(
         c.services, c.case_id, c.report_version, png, kind="evidence_excerpt", title=title,
-        finding_ids=fids, source_ids=[sid], origin="generated", created_by=c.agent_label,
-        spec={"evidence_id": eid}, review=f"excerpt card from the archived text ({reason})",
+        refs=[int(ref)], origin="generated", created_by=c.agent_label,
+        spec={"ref": int(ref), "excerpt": int(excerpt), "source_id": sid},
+        review=f"excerpt card from the archived text ({reason})",
     )
-    return f"Created {fig.id}: evidence card from the archived source text ({reason}). Inspect it."
+    return f"Created {fig.id}: excerpt card from the archived source text ({reason}). Inspect it."
 
 
 @function_tool
@@ -304,18 +282,16 @@ def _as_png(path: Path) -> bytes:
 
 
 @function_tool
-async def register_sandbox_figure(ctx: RunContextWrapper[AgentContext], path: str, title: str,
-                                  datapoint_ids: list[str], finding_ids: list[str]) -> str:
+async def register_sandbox_figure(ctx: RunContextWrapper[AgentContext], path: str, title: str, refs: list[int]) -> str:
     """Register a PNG chart you produced in the sandbox (e.g. work/figures/x.png) as a figure.
 
-    Only for charts the standard make_chart kinds cannot express. The chart must be drawn from the
-    listed datapoints/findings only.
+    Only for charts the make_chart kinds cannot express. The chart must be drawn from the listed
+    references only (work/references.json holds their excerpts).
 
     Args:
         path: Workspace path of the PNG file.
         title: Figure title.
-        datapoint_ids: D# ids the chart is drawn from.
-        finding_ids: F# ids the chart is drawn from.
+        refs: Reference numbers the chart is drawn from.
     """
     c = ctx.context
     if c.sandbox is None:
@@ -323,13 +299,10 @@ async def register_sandbox_figure(ctx: RunContextWrapper[AgentContext], path: st
     limit = c.services.settings.report.max_custom_charts
     if c.scratch.get("custom", 0) >= limit:
         return f"Custom chart limit reached ({limit}); select among the existing figures."
-    store = c.services.store
-    dps = {d.id for d in store.list_datapoints(c.case_id)}
-    fs = {f.id for f in store.list_findings(c.case_id, statuses=F.USABLE)}
-    d_ok = [d for d in datapoint_ids if d in dps]
-    f_ok = [f for f in finding_ids if f in fs]
-    if not d_ok and not f_ok:
-        return "Rejected: cite at least one valid D# or F# the chart is based on."
+    known = c.services.store.reference_numbers(c.case_id)
+    ok = [int(n) for n in refs if int(n) in known]
+    if not ok:
+        return "Rejected: cite at least one valid reference number the chart is based on."
     try:
         data = (await c.sandbox.session.read(Path(path))).read()
         png, _, _, _ = I.normalise_image(data)
@@ -338,8 +311,7 @@ async def register_sandbox_figure(ctx: RunContextWrapper[AgentContext], path: st
         return f"Could not read a valid image at {path}: {type(exc).__name__}: {exc}"
     c.scratch["custom"] = c.scratch.get("custom", 0) + 1
     fig = F.save_figure_png(c.services, c.case_id, c.report_version, png, kind="custom", title=title,
-                            datapoint_ids=d_ok, finding_ids=f_ok, origin="sandbox", created_by=c.agent_label,
-                            spec={"sandbox_path": path})
+                            refs=ok, origin="sandbox", created_by=c.agent_label, spec={"sandbox_path": path})
     return f"Created {_fig_line(fig)}\nNext: inspect_figure('{fig.id}')."
 
 
@@ -353,7 +325,6 @@ def _as_png_bytes(data: bytes) -> bytes:
 
 
 ILLUSTRATOR_TOOLS = [
-    list_figures, list_datapoints, make_chart, inspect_figure, capture_screenshot,
-    find_reference_images, add_reference_image,
+    list_figures, make_chart, inspect_figure, capture_screenshot, find_reference_images, add_reference_image,
 ]
 SANDBOX_FIGURE_TOOLS = [register_sandbox_figure]

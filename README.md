@@ -13,93 +13,95 @@ Built for the CA6123 *Agentic AI and Applications* group project.
 User request
    │
    ▼
-Intake router ── out of scope? ──► polite refusal
-   │
+Clarify agent ⇄ user ── quick identity scoping, purpose, 5-8 answerable questions
+   │                     [HUMAN] reply / select, edit, add questions / set the token budget
    ▼
-Research Brief agent ── profile, aliases, control structure, history, ambiguity ──► [HUMAN] confirm / revise / pick entity
-   │
+Supervisor (stateless rounds over the investigation board)
+   ├─ delegates research tasks ──► Research agents (parallel)
+   │                                 search, follow links, read PDFs page by page,
+   │                                 record references [n]: excerpts + source assessment
+   ├─ answers the questions, records observations → hypotheses → conclusions (claims)
+   ├─ Reviewer: checks the reasoning, proposes alternative explanations, flags omissions,
+   │            posts progress notes and asks the user non-blocking questions
+   └─ near the reference budget: wraps up, or ──► [HUMAN] continue with more budget / write now
+   │ finish (after the reviewer's check)
    ▼
-Research Planner ── focused sub-questions (tasks) ──► [HUMAN] approve / drop / revise
-   │
-   ▼
-Research Workers (parallel), each a Researcher ⇄ Critic loop
-   web search → fetch & archive → record verbatim evidence → findings → critique → refine
-   │
-   ▼
-Fact-Checker ── deterministic quote re-check + LLM support judgement + corroboration
-   │
-   ▼
-Synthesizer ── story-line report citing findings [F#] → evidence → sources, plus a figure plan
-   │
-   ▼
-Illustrator ── charts from verified data, visual self-review, evidence screenshots, licensed images
+Report writer ── storyline first, conclusions per theme, numeric citations [n] + APA references
+   └─ Illustrator (sub-agent) ── charts whose values are checked against the cited references,
+                                 visual self-review, evidence screenshots, licensed images
    │
    ▼
 Publisher ── Markdown + HTML (web review) + PDF (WeasyPrint), optional visual layout check
    │
    ▼
-[HUMAN] accept / revise / redo figures / research more / go back to the brief
+[HUMAN] accept / revise / redo figures / research more
    │ revise
    ▼
 Editor ── local changes applied block by block (figures kept, straight to Publisher);
-          report-wide changes go back to the Synthesizer for a rewrite
+          report-wide changes go back to the report writer
 ```
 
 Key design points:
 
-* **Evidence discipline**: agents can only cite evidence recorded with `record_evidence`, which
-  verifies the quote against the archived page text (exact or near-exact match). Findings without
-  verifiable evidence are discarded; the fact-checker re-verifies every quote; report citations to
-  unknown findings are stripped.
-* **Shared document library per case**: every fetched page is archived once (`data/cases/<id>/library`)
-  and indexed with SQLite FTS5 so all agents can search and re-read it (agentic RAG).
-* **Resumable state machine** with persisted human-in-the-loop checkpoints (interrupts).
-* **Observability**: workflow events, token usage per agent run and Agents SDK trace spans are stored
-  in SQLite.
-* **Execution sandbox per research task**: researchers get shell (`exec_command`), `run_python`,
+* **Questions first**: the clarify agent and the user agree on bounded, answerable questions
+  before any research starts. It is the only blocking checkpoint before the report review; later
+  questions from the agents never block the work (they state the default they assume).
+* **Supervisor and reviewer**: the supervisor works like an investigator: it spots anomalies,
+  proposes explanations, prioritises them by decision impact and dispatches research that looks for
+  supporting and disconfirming evidence. The reviewer tests the inference, looks for alternative
+  mechanisms and missing directions, and must be satisfied (no blocking comment) before the report is
+  written. The supervisor runs in stateless rounds over a persisted board, so its context stays small
+  and an interrupted case resumes where it stopped.
+* **One evidence layer: references**: research agents record the relevant passages of a source
+  as a reference `[n]` (verbatim quotes verified against the archived text, or marked summaries)
+  together with an assessment of provenance, independence and incentives, consistency and
+  timeliness. Every agent cites `[n]`; conclusions may go beyond single sources when the
+  reasoning is visible. The report numbers citations in order of appearance and prints an
+  APA-style reference list with the key excerpts.
+* **Deep reading**: archived pages keep their hyperlinks (`list_links` ranks them for the question)
+  so agents can follow sub-pages, linked filings and cited reports. PDFs are converted with
+  docling's model-free native pipeline into page-marked, layout-preserving text (table rows stay on
+  one line); agents read pages (`read_pdf_pages`), search them (page numbers in results) and look
+  at a rendered page with the vision model (`view_pdf_page`) for charts, scans or complex tables.
+* **Reports that conclude**: the writer states what the evidence shows, leaves out what is merely
+  unknown, and collects material unverifiable points (what is missing, why, how to obtain it) in
+  one section. Key risks carry a severity, or `unverified` for a material concern that could be
+  neither confirmed nor ruled out.
+* **Reference budget, live usage**: token use is counted per model response and shown live; the
+  supervisor plans against a reference budget per case and asks the user before going beyond it.
+* **Shared document library per case**: every fetched page is archived once
+  (`data/cases/<id>/library`) and indexed with SQLite FTS5 so all agents can search and re-read it.
+* **Execution sandbox per research task**: research agents get shell (`exec_command`), `run_python`,
   `read_file` / `write_file` / `list_files` and `sync_library` inside a separate, hardened Docker
-  container (no network, non-root, CPU/memory/PID limits, read-only copy of the case library).
-  `work/` is exported to `data/cases/<id>/workspaces/<task>/` afterwards. If Docker is unavailable
-  the agents continue without the sandbox.
-* **Evidence salvage**: when a researcher runs out of turns, it gets a short phase in which it can
-  only record evidence from pages it already read (no further searching) before answering.
-* **Traceable figures**: researchers record quantitative datapoints (`record_datapoint`) that are
-  accepted only if the number appears in a verified quote. Charts (Matplotlib timeline, risk
-  heatmap and metric charts; Graphviz ownership diagrams) are rendered by deterministic code from
-  datapoints and findings only, so each figure traces back as G# → D#/F# → E# → S#. Chart rules
-  are enforced in code: bars start at zero, one y-axis, consistent units, print textures.
-* **Multimodal review through a generic interface**: an illustrator agent inspects its own charts,
-  candidate images and the rendered PDF pages with a vision model. Images are sent as standard
-  `image_url` parts (any OpenAI-compatible multimodal endpoint, e.g. DeepSeek) or through LiteLLM's
-  provider-native APIs (e.g. Gemini), either as a separate review call (`tool` mode) or directly
-  to the agent's own model (`native` mode).
+  container (no network, non-root, CPU/memory/PID limits, read-only copy of the case library
+  including the original PDFs). If Docker is unavailable the agents continue without it.
+* **Traceable figures**: charts are rendered by deterministic code (Matplotlib timelines and metric
+  charts, Graphviz ownership diagrams); every metric value must be stated in the reference it
+  cites. Chart rules are enforced in code: bars start at zero, one y-axis, consistent units.
+* **Multimodal review through a generic interface**: images (figures, candidate images, PDF pages,
+  rendered report pages) go to a vision model as standard `image_url` parts (any OpenAI-compatible
+  multimodal endpoint) or through LiteLLM's provider-native APIs, either in a separate call
+  (`tool` mode) or to the agent's own model (`native` mode).
 * **Conservative image policy**: external images only from Wikimedia Commons under an allow-list of
-  open licences, with attribution; no images of identifiable people by default. Key quotes are
-  shown as live-page screenshots with the passage highlighted, or as evidence cards rendered from
-  the archived text when the live page has changed.
-* **One report source, two views**: the report is rendered once to HTML (Jinja2 template, cover
-  with risk badge, contents with page numbers, key-risk table, figures with captions and alt text,
-  linked citations, evidence and source appendices, responsible-AI statement, Lucide icons). The
-  same page is the web review view and, through WeasyPrint (CSS Paged Media), the PDF. Every
-  paragraph, table row and figure carries a stable `data-block` id for reviewer annotations.
-* **Web UI** (React + AG-UI): case management on the left, live monitoring / evidence library /
-  report review in the middle, checkpoints and a case assistant on the right. The workflow and the
-  assistant stream over the [AG-UI protocol](https://github.com/ag-ui-protocol/ag-ui) using the
-  official OpenAI Agents SDK integration (`ag-ui-openai-agents`); every agent run appears as a
-  sub-agent with its streamed text, reasoning and tool calls. Reviewers annotate the report (text
-  selections anchored to blocks) instead of editing it, and request revisions from the annotations.
+  open licences, with attribution; no images of identifiable people by default.
+* **One report source, two views**: the report is rendered once to HTML (Jinja2) and, through
+  WeasyPrint (CSS Paged Media), to PDF. Every paragraph, table row and figure carries a stable
+  `data-block` id for reviewer annotations.
+* **Web UI** (React + AG-UI): case management on the left; overview, live agent monitoring,
+  investigation board, reference library, figures and report review in the middle; checkpoints
+  (including the clarify dialogue) and a case assistant on the right. Every agent run streams as an
+  AG-UI sub-agent with its text, reasoning and tool calls.
 * **Resilient runs**: transient provider errors are retried (Agents SDK model retries) and an
-  interrupted run resumes from its completed steps; a research task that still fails keeps its
-  last draft (`partial`) and can be retried from the web UI. Token usage is recorded and shown
-  live per case and per agent (no budget cut-off).
+  interrupted run resumes from its completed steps; a research task that still fails keeps the
+  references it recorded (`partial`) and can be retried from the web UI.
 
 ## Tech stack
 
 | Layer | Choice |
 |---|---|
 | Agents | OpenAI Agents SDK (`openai-agents`), Chat Completions or Responses API |
-| Web | DDGS metasearch, HTTPX + Trafilatura extraction, pypdf, Playwright fallback for JS pages |
-| Storage | SQLite: `cases.db` (investigations) and `sessions.db` (conversation memory), decoupled |
+| Web | DDGS metasearch, HTTPX + Trafilatura extraction (+ hyperlinks), docling-slim native PDF pipeline (pypdf fallback), Playwright fallback for JS pages |
+| Storage | SQLite `cases.db`: cases, scope, board, tasks, sources (FTS5), references, reports, events, usage, spans |
 | Sandbox | Agents SDK sandbox: hardened `DockerSandboxClient` (default) or `unix_local` |
 | Reports | Jinja2 HTML + WeasyPrint (PDF), Matplotlib, Graphviz, pypdfium2 (page previews), Lucide icons |
 | API | FastAPI: REST + AG-UI (SSE) endpoints, background runs decoupled from connections |
@@ -200,14 +202,17 @@ uv run diligence serve                     # http://localhost:8765 (single user,
 ```
 
 * **Left**: cases (status, open checkpoints, risk), new investigation, report downloads per version.
-* **Middle**: *Overview* (stage stepper, counts, token use) · *Activity* (live agent cards with
-  streamed text / reasoning / tool calls, full event log) · *Plan* (brief and tasks with results) ·
-  *Evidence* (findings, quotes, sources, datapoints; drawer with the evidence chain, the archived
-  text with highlighted quotes and a reviewer verdict) · *Figures* · *Report* (review view with
-  annotations, or the PDF) · *Compare* (block-level diff between versions).
-* **Right**: the open checkpoint (edit and confirm the brief, edit / drop / add plan tasks, accept
-  or revise the report from annotations, redo figures, add research) and the case assistant, which
-  answers from the case data and can act (answer a checkpoint, pause / resume) after your approval.
+* **Middle**: *Overview* (stage stepper, questions / claims / references, token use against the
+  reference budget, reviewer progress notes, questions the agents ask you) · *Activity* (live agent
+  cards with streamed text / reasoning / tool calls, full event log) · *Board* (agreed questions and
+  answers, claims, reviewer comments, research tasks with results) · *References* (references with
+  excerpts and assessments, archived sources; drawer with the APA entry and the archived text with
+  highlighted excerpts) · *Figures* · *Report* (review view with annotations, or the PDF) ·
+  *Compare* (block-level diff between versions).
+* **Right**: the open checkpoint (the clarify dialogue with question selection and budget, the
+  budget decision, report review: accept, revise from annotations, redo figures, more research) and
+  the case assistant, which answers from the case data and can act (answer a checkpoint or an
+  agent's question, pause / resume) after your approval.
 * **Top bar**: run status, live token usage, pause / cancel / resume; settings and system check.
 
 Runs continue in the background when the browser is closed; reopening the case catches up.
@@ -227,14 +232,13 @@ uv run diligence run "Due diligence on Hyflux Ltd as a potential water-treatment
 
 # Unattended, or stage by stage
 uv run diligence run "Due diligence on Wirecard AG" --auto
-uv run diligence run "Due diligence on Wirecard AG" --auto --stop-after brief
+uv run diligence run "Due diligence on Wirecard AG" --auto --stop-after scope
 uv run diligence resume <case_id>          # continue a paused / interrupted case
 
 uv run diligence cases                     # list cases
-uv run diligence show <case_id> summary    # also: brief plan tasks findings sources evidence
-                                           #       datapoints figures assets report usage events
+uv run diligence show <case_id> summary    # also: scope board tasks sources references
+                                           #       figures assets report usage events
 uv run diligence export <case_id> -f pdf   # md | html | pdf (add --rebuild to re-render)
-uv run diligence ask <case_id> "Who audited the company?"   # follow-up Q&A with memory
 uv run diligence sandbox-test [--llm]      # check sandbox isolation and tools
 uv run diligence illustrate <case_id>      # redo figures of the latest report version and re-publish
 ```
@@ -250,9 +254,10 @@ uv run pytest -q
 ```
 
 The test suite runs fully offline: a role-aware fake LLM and fake web layer drive the complete
-multi-agent workflow (brief → plan → researcher/critic loops → verification → report → Q&A),
-including human-in-the-loop interrupts, the web API (AG-UI streams, annotations, assistant
-approvals), the CLI and failure handling.
+multi-agent workflow (clarify dialogue → supervisor rounds with parallel research → reviewer gate →
+report writer with the illustrator sub-agent → editor revisions), including the checkpoints and the
+budget decision, the web API (AG-UI streams, board, references, annotations, assistant approvals),
+the CLI, PDF page tools, link ranking and failure handling.
 
 `frontend/scripts/agui-check.mjs` drives a running server with the official `@ag-ui/client`
 (event-sequence verification on) through the checkpoints and an assistant approval.
@@ -270,14 +275,16 @@ backend/
     live.py              live AG-UI event hub (per-client window tracking)
     api/                 FastAPI app: REST routes, AG-UI workflow + assistant endpoints,
                          background run manager, settings overrides
-    storage/             SQLite schema, repository, document library (FTS5, quote check)
+    storage/             SQLite schema, repository, document library (FTS5, quote check, links, PDFs)
+    references.py        reference library: recording, APA entries, digests
     vision.py            multimodal interface (OpenAI-compatible / LiteLLM)
     sandbox/             sandbox provider, hardened Docker client, workspace tools
     report/              house style, Lucide icons, charts, images, HTML template, PDF, publisher
-    web/                 search (DDGS), fetch (HTTPX/Trafilatura/pypdf/Playwright), source tiers
-    roles/               agents: intake, brief, planner, worker (researcher+critic),
-                         verifier, synthesizer, illustrator, qa; tools, prompts, runner
-    workflow/            orchestrator state machine (HITL interrupts)
+    web/                 search (DDGS), fetch (HTTPX/Trafilatura/Playwright, links), PDF text
+                         (docling native pipeline) and page rendering, source tiers
+    roles/               agents: clarify, supervisor, research, reviewer, synthesizer (writer),
+                         illustrator, editor; board and research tools, prompts, runner
+    workflow/            orchestrator state machine (HITL interrupts), investigation loop
   tests/                 offline tests (fake LLM + fake web)
 frontend/                web UI (React + Vite + Tailwind; AG-UI client)
 sandbox/Dockerfile       agent sandbox image (python, data tools, matplotlib, graphviz; non-root)

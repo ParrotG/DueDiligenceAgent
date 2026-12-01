@@ -1,13 +1,13 @@
 import { create } from "zustand";
 import type { CaseEvent, CaseState } from "./types";
 
-export type MainTab = "overview" | "activity" | "plan" | "evidence" | "figures" | "report" | "compare";
+export type MainTab = "overview" | "activity" | "board" | "references" | "figures" | "report" | "compare";
 
 /** Something the reviewer is looking at; shown in the evidence drawer and passed to the assistant. */
 export type Focus =
-  | { type: "finding"; id: string }
+  | { type: "reference"; n: number }
   | { type: "source"; id: string; quote?: string }
-  | { type: "evidence"; id: string }
+  | { type: "claim"; id: string }
   | { type: "block"; id: string; version: number; text: string; section?: string }
   | { type: "annotation"; id: string }
   | { type: "figure"; id: string };
@@ -16,7 +16,7 @@ interface UiState {
   caseId: string | null;
   tab: MainTab;
   focus: Focus | null;
-  drawer: Focus | null;          // evidence drawer (finding / source / evidence)
+  drawer: Focus | null;          // reference drawer (reference / source)
   settingsOpen: boolean;
   newCaseOpen: boolean;
   reportVersion: Record<string, number | undefined>;
@@ -31,7 +31,8 @@ interface UiState {
 
 export const useUi = create<UiState>((set) => ({
   caseId: localStorage.getItem("db.case") || null,
-  tab: (localStorage.getItem("db.tab") as MainTab) || "overview",
+  tab: (["overview", "activity", "board", "references", "figures", "report", "compare"]
+    .includes(localStorage.getItem("db.tab") ?? "") ? localStorage.getItem("db.tab") as MainTab : "overview"),
   focus: null,
   drawer: null,
   settingsOpen: false,

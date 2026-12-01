@@ -43,8 +43,9 @@ log = logging.getLogger(__name__)
 
 # Event kinds that change what the case overview shows -> push a fresh state snapshot.
 STATEFUL_KINDS = {
-    "case_created", "stage", "brief_ready", "plan_ready", "verified", "report_drafted", "report_ready",
-    "interrupt", "human", "run", "error", "task_done", "published",
+    "case_created", "stage", "scope_ready", "report_drafted", "report_ready", "interrupt", "human", "run",
+    "error", "task_created", "task_started", "task_done", "task_closed", "published", "supervisor", "progress",
+    "board", "user_question", "reference",
 }
 
 _START_ID = {  # event type -> attribute holding the window id it opens

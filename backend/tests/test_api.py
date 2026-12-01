@@ -60,27 +60,29 @@ async def test_case_lifecycle_over_agui(client, services):
     assert any(e["type"] == "CUSTOM" and e["name"] == "case_event" for e in evs)
     fin = outcome(evs)
     interrupt = fin["outcome"]["interrupts"][0]
-    assert fin["outcome"]["type"] == "interrupt" and interrupt["reason"] == "diligence:confirm_brief"
-    assert interrupt["responseSchema"]["properties"]["action"]["enum"] == ["confirm", "revise"]
+    assert fin["outcome"]["type"] == "interrupt" and interrupt["reason"] == "diligence:confirm_scope"
+    assert interrupt["responseSchema"]["properties"]["action"]["enum"] == ["confirm", "reply"]
+    assert interrupt["metadata"]["payload"]["scope"]["questions"]
 
-    # Resume with a decision: the stream shows the agents working until the next checkpoint
+    # Reply to the clarify agent: the stream shows the agent working until the next checkpoint
     evs = await agui(client, "/api/agui/workflow", run_input(case_id, resume=[
-        {"interruptId": interrupt["id"], "status": "resolved", "payload": {"action": "confirm", "notes": ""}}]))
+        {"interruptId": interrupt["id"], "status": "resolved", "payload": {"action": "reply", "text": "The SGX one."}}]))
     types = [e["type"] for e in evs]
     assert "STEP_STARTED" in types and "SUBAGENT_STARTED" in types and "SUBAGENT_FINISHED" in types
     assert "TEXT_MESSAGE_CONTENT" in types or "TOOL_CALL_START" in types
     assert all(e.get("subagentRunId") for e in evs if e["type"].startswith(("TEXT_MESSAGE", "TOOL_CALL")))
     fin = outcome(evs)
-    assert fin["outcome"]["interrupts"][0]["reason"] == "diligence:approve_plan"
+    assert fin["outcome"]["interrupts"][0]["reason"] == "diligence:confirm_scope"
 
     # Wrong interrupt id is rejected without touching the case
     bad = await agui(client, "/api/agui/workflow", run_input(case_id, resume=[
-        {"interruptId": "999", "status": "resolved", "payload": {"action": "approve"}}]))
+        {"interruptId": "999", "status": "resolved", "payload": {"action": "confirm"}}]))
     assert outcome(bad)["type"] == "RUN_ERROR"
 
-    plan_id = fin["outcome"]["interrupts"][0]["id"]
+    scope_id = fin["outcome"]["interrupts"][0]["id"]
     evs = await agui(client, "/api/agui/workflow", run_input(case_id, resume=[
-        {"interruptId": plan_id, "status": "resolved", "payload": {"action": "approve", "drop_tasks": ["T4"]}}]))
+        {"interruptId": scope_id, "status": "resolved", "payload": {"action": "confirm"}}]))
+    assert any(e["type"] == "STATE_DELTA" for e in evs)          # live token usage
     fin = outcome(evs)
     review = fin["outcome"]["interrupts"][0]
     assert review["reason"] == "diligence:review_report"
@@ -88,10 +90,28 @@ async def test_case_lifecycle_over_agui(client, services):
 
     # REST views
     state = (await client.get(f"/api/cases/{case_id}")).json()
-    assert state["interrupt"]["kind"] == "review_report" and state["counts"]["findings"] > 0
-    assert (await client.get(f"/api/cases/{case_id}/findings")).json()
+    assert state["interrupt"]["kind"] == "review_report" and state["counts"]["references"] > 0
+    assert state["counts"]["questions_by_status"] == {"answered": 2} and state["user_questions"]
+    refs = (await client.get(f"/api/cases/{case_id}/references")).json()
+    assert refs and refs[0]["apa"] and refs[0]["excerpts"] and refs[0]["source"]["id"]
+    assert (await client.get(f"/api/cases/{case_id}/references/{refs[0]['n']}")).json()["n"] == refs[0]["n"]
+    assert (await client.get(f"/api/cases/{case_id}/references/999")).status_code == 404
+    board = (await client.get(f"/api/cases/{case_id}/board")).json()
+    assert len(board["questions"]) == 2 and board["claims"] and board["reviews"] and board["round"] > 0
+    scope = (await client.get(f"/api/cases/{case_id}/scope")).json()
+    assert scope["confirmed"] and len(scope["conversation"]) == 4
+    tasks = (await client.get(f"/api/cases/{case_id}/tasks")).json()
+    assert tasks[0]["result"]["answer"] and tasks[0]["refs"]
     srcs = (await client.get(f"/api/cases/{case_id}/sources")).json()
-    assert srcs and "path" not in srcs[0]
+    assert srcs and "path" not in srcs[0] and any(s["ref"] for s in srcs)
+
+    # Answer the reviewer's non-blocking question
+    uq = board["user_questions"][0]
+    r = await client.post(f"/api/cases/{case_id}/user_questions/{uq['id']}", json={"answer": "Yes, include it."})
+    assert r.status_code == 200 and r.json()["status"] == "answered"
+    assert (await client.post(f"/api/cases/{case_id}/user_questions/{uq['id']}", json={"answer": "x"})).status_code == 409
+    news = services.store.get_meta(case_id)["investigation"]["news"]
+    assert any("Yes, include it." in n for n in news)
     text = await client.get(f"/api/cases/{case_id}/sources/{srcs[0]['id']}/text")
     assert text.status_code == 200 and "Acme" in text.text
     reports = (await client.get(f"/api/cases/{case_id}/reports")).json()
@@ -124,16 +144,11 @@ async def test_case_lifecycle_over_agui(client, services):
     diff = (await client.get(f"/api/cases/{case_id}/reports/diff", params={"a": 1, "b": 2})).json()
     assert diff["stats"]["same"] + diff["stats"]["changed"] > 0 and diff["blocks"]
 
-    # Reviewer verdict on a finding
-    fid = (await client.get(f"/api/cases/{case_id}/findings")).json()[0]["id"]
-    r = await client.patch(f"/api/cases/{case_id}/findings/{fid}", json={"status": "unsupported", "note": "misread"})
-    assert r.json()["status"] == "unsupported" and "Reviewer: unsupported – misread" in r.json()["verifier_note"]
 
 
 async def test_copilot_reads_case_and_needs_approval_to_act(client, services):
     services.settings.workflow.review_report = True
-    services.settings.workflow.confirm_brief = False
-    services.settings.workflow.approve_plan = False
+    services.settings.workflow.confirm_scope = False
     case_id = (await client.post("/api/cases", json={"request": "Due diligence on Acme Water Ltd"})).json()["id"]
     await client.app.state.runs.wait(case_id)
     assert services.store.get_case(case_id)["status"] == "await_report_review"

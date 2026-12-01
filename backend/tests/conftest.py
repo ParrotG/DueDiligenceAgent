@@ -19,7 +19,7 @@ def settings(tmp_path) -> Settings:
     return Settings(
         storage={"data_dir": str(tmp_path / "data")},
         sandbox={"backend": "none"},
-        workflow={"max_parallel_workers": 2, "worker_max_rounds": 2, "max_tasks": 4},
+        workflow={"max_parallel_research": 2},
         report={"formats": ["md", "html"], "layout_review_pages": 0},
     )
 

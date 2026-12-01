@@ -6,10 +6,10 @@ Examples::
     diligence search "Hyflux restructuring" --news
     diligence fetch https://en.wikipedia.org/wiki/Hyflux
     diligence run "Due diligence on Hyflux Ltd as a potential supplier"
-    diligence run "..." --auto --stop-after brief   # stage-by-stage testing
+    diligence run "..." --auto --stop-after scope   # stage-by-stage testing
     diligence resume <case_id>
+    diligence show <case_id> board
     diligence show <case_id> report
-    diligence ask <case_id> "Who were the auditors?"
 """
 
 from __future__ import annotations
@@ -35,10 +35,11 @@ app = typer.Typer(add_completion=False, help="DiligenceBrief – multi-agent due
 console = Console()
 
 KIND_STYLE = {
-    "stage": "bold cyan", "tool_call": "dim", "source": "green", "critic": "magenta",
+    "stage": "bold cyan", "tool_call": "dim", "source": "green", "reference": "green",
     "warning": "yellow", "error": "bold red", "human": "bold blue", "interrupt": "bold blue",
-    "task_done": "bold green", "brief_ready": "bold green", "plan_ready": "bold green",
-    "report_ready": "bold green", "verified": "bold green", "evidence_rejected": "yellow",
+    "task_done": "bold green", "scope_ready": "bold green", "supervisor": "bold magenta",
+    "progress": "bold blue", "board": "magenta", "user_question": "bold yellow",
+    "report_ready": "bold green", "reference_rejected": "yellow",
 }
 
 
@@ -101,7 +102,7 @@ def check(skip_llm: bool = typer.Option(False, help="Skip the LLM call."),
                               f"reasoning_effort={s.llm.reasoning_effort or '(provider default)'}"
                               + (f" extra_body={s.llm.extra_body}" if s.llm.extra_body else ""))
                 agent = Agent(name="ping", instructions="Reply with exactly: OK", model=s.llm.model,
-                              model_settings=model_settings(s, "intake"))
+                              model_settings=model_settings(s, "clarify"))
                 from agents import RunConfig
 
                 run_config = RunConfig(model_provider=services.model_provider) if services.model_provider else None
@@ -222,30 +223,38 @@ def _handle_interrupt(interrupt) -> dict:
     """Show an interrupt to the user and collect a decision."""
     p = interrupt.payload
     console.rule(f"[bold blue]Human review: {interrupt.kind}")
-    console.print(Markdown(p.get("markdown", "")))
-    console.rule()
-    if interrupt.kind == "confirm_brief":
-        brief = p["brief"]
-        choices = ["confirm", "revise"] + (["select"] if brief.get("candidates") else [])
-        action = Prompt.ask("Action", choices=choices, default="confirm")
-        if action == "confirm":
-            return {"action": "confirm", "notes": _ask_text("Notes for the planner (optional)", required=False)}
-        if action == "select":
-            cands = brief["candidates"]
-            idx = int(Prompt.ask("Candidate number", choices=[str(i) for i in range(1, len(cands) + 1)]))
-            c = cands[idx - 1]
-            return {"action": "revise", "feedback": f"The intended subject is: {c['name']} — {c['description']} "
-                                                    f"({c['distinguishing_facts']}). Re-scope the brief for this entity."}
-        return {"action": "revise", "feedback": _ask_text("What should change in the brief?")}
-    if interrupt.kind == "approve_plan":
-        action = Prompt.ask("Action", choices=["approve", "drop", "revise"], default="approve")
-        if action == "approve":
-            return {"action": "approve"}
-        if action == "drop":
-            ids = _ask_text("Task ids to drop (comma separated)")
-            return {"action": "approve", "drop_tasks": [x.strip().upper() for x in ids.split(",") if x.strip()]}
-        return {"action": "revise", "feedback": _ask_text("How should the plan change?")}
+    if interrupt.kind == "confirm_scope":
+        convo = p.get("conversation") or []
+        if convo and convo[-1].get("role") == "assistant":
+            console.print(Panel(convo[-1]["text"], title="clarify agent"))
+        console.print(Markdown(p.get("markdown", "")))
+        console.rule()
+        action = Prompt.ask("Action", choices=["confirm", "edit", "reply"], default="confirm")
+        if action == "reply":
+            return {"action": "reply", "text": _ask_text("Your reply to the clarify agent")}
+        questions = [{"question": q["question"], "why": q.get("why", "")} for q in p["scope"]["questions"]]
+        if action == "edit":
+            drop = _ask_text("Question ids to drop (comma separated, optional)", required=False)
+            dropped = {x.strip().upper() for x in drop.split(",") if x.strip()}
+            questions = [q for q, orig in zip(questions, p["scope"]["questions"]) if orig["id"] not in dropped]
+            extra = _ask_text("Additional questions (separate with ';', optional)", required=False)
+            questions += [{"question": q.strip(), "why": ""} for q in extra.split(";") if q.strip()]
+        return {"action": "confirm", "questions": questions,
+                "notes": _ask_text("Notes for the investigation (optional)", required=False)}
+    if interrupt.kind == "budget":
+        console.print(p.get("usage", ""))
+        if p.get("plan"):
+            console.print(Panel(p["plan"], title="supervisor's plan"))
+        for q in p.get("open_questions") or []:
+            console.print(f"  {q['id']} [{q['status']}] {q['question']}", highlight=False)
+        action = Prompt.ask("Action", choices=["continue", "finish"], default="finish")
+        if action == "finish":
+            return {"action": "finish"}
+        extra = Prompt.ask("Extra tokens", default=str(max(int(p.get("token_budget") or 0) // 2, 1_000_000)))
+        return {"action": "continue", "extra_tokens": int(extra)}
     if interrupt.kind == "review_report":
+        console.print(Markdown(p.get("markdown", "")))
+        console.rule()
         for kind, path in (p.get("files") or {}).items():
             console.print(f"{kind.upper():<5} [link=file://{path}]{path}[/link]")
         for f in p.get("figures") or []:
@@ -253,17 +262,15 @@ def _handle_interrupt(interrupt) -> dict:
         for note in p.get("layout_review") or []:
             colour = "green" if note["verdict"] == "pass" else "yellow"
             console.print(f"  layout p{note['page']}: [{colour}]{note['verdict']}[/]", highlight=False)
-        action = Prompt.ask("Action", choices=["accept", "revise", "figures", "research", "rebrief"], default="accept")
+        action = Prompt.ask("Action", choices=["accept", "revise", "figures", "research"], default="accept")
         if action == "accept":
             return {"action": "accept"}
         if action == "figures":
             return {"action": "figures", "feedback": _ask_text("What should change in the figures?")}
         if action == "revise":
             return {"action": "revise", "instructions": _ask_text("Revision instructions")}
-        if action == "research":
-            qs = _ask_text("Additional questions (separate with ';')")
-            return {"action": "research", "questions": [q.strip() for q in qs.split(";") if q.strip()]}
-        return {"action": "rebrief", "feedback": _ask_text("What was wrong with the scope/subject?")}
+        qs = _ask_text("Additional questions (separate with ';')")
+        return {"action": "research", "questions": [q.strip() for q in qs.split(";") if q.strip()]}
     raise typer.BadParameter(f"unknown interrupt {interrupt.kind}")
 
 
@@ -308,27 +315,20 @@ def _print_usage(services, case_id: str) -> None:
 def run(
     request: str = typer.Argument(..., help="Investigation request, e.g. 'Due diligence on Hyflux Ltd'"),
     auto: bool = typer.Option(False, "--auto", help="Auto-approve all human checkpoints."),
-    stop_after: Optional[str] = typer.Option(None, help="Pause after: brief | plan | research | verify | report"),
+    stop_after: Optional[str] = typer.Option(None, help="Pause after: scope | investigation | report"),
     quiet: bool = typer.Option(False, "-q", help="Hide tool-call events."),
     verbose: bool = typer.Option(False, "-v"),
 ) -> None:
     """Start a new investigation (interactive human-in-the-loop by default)."""
     _setup_logging(verbose)
-    from .workflow.orchestrator import Orchestrator, OutOfScope
+    from .workflow.orchestrator import Orchestrator
 
     async def main() -> None:
         services = _services()
         services.events.subscribe(lambda e: None if (quiet and e["kind"] == "tool_call") else _print_event(e))
         orch = Orchestrator(services, auto=auto, stop_after=stop_after)
         try:
-            try:
-                case_id = await orch.start(request)
-            except OutOfScope as exc:
-                console.print(f"[yellow]{exc}[/]")
-                return
-            except Exception as exc:
-                console.print(f"[bold red]Intake failed:[/] {type(exc).__name__}: {exc}")
-                raise typer.Exit(1)
+            case_id = await orch.start(request)
             console.print(f"[bold]Case id:[/] {case_id}")
             await _drive(services, orch, case_id)
         finally:
@@ -374,10 +374,10 @@ def cases(limit: int = typer.Option(20, "-n")) -> None:
 def show(
     case_id: str,
     what: str = typer.Argument(
-        "summary", help="summary|brief|plan|tasks|findings|sources|evidence|datapoints|figures|assets|report|usage|events"),
+        "summary", help="summary|scope|board|tasks|sources|references|figures|assets|report|usage|events"),
 ) -> None:
     """Inspect a case."""
-    from .render import render_brief, render_plan
+    from .render import render_scope
 
     services = _services(with_llm=False)
     store = services.store
@@ -390,39 +390,29 @@ def show(
             f"{case['title']}\nstatus: {case['status']}\ntokens: {case['total_tokens']}\nrequest: {case['request']}",
             title=case_id))
         for t in store.list_tasks(case_id):
-            r = t["result"]
-            console.print(f"  {t['id']} [{t['status']}] {t['task'].title}"
-                          + (f" — {len(r.finding_ids)} findings, coverage {r.coverage_score}/10" if r else "")
-                          + (f" — {t['error']}" if t["error"] else ""))
-    elif what == "brief":
-        b = store.latest_brief(case_id)
-        console.print(Markdown(render_brief(b[1])) if b else "no brief")
-    elif what == "plan":
-        p = store.latest_plan(case_id)
-        console.print(Markdown(render_plan(p[1])) if p else "no plan")
+            console.print(f"  {t['id']} [{t['status']}] {t['task'].question[:100]} — {len(t['refs'])} reference(s)"
+                          + (f" — {t['error']}" if t["error"] else ""), highlight=False)
+    elif what == "scope":
+        sc = store.latest_scope(case_id)
+        console.print(Markdown(render_scope(sc[1])) if sc else "no scope")
+    elif what == "board":
+        from .roles.board import board_digest
+
+        console.print(board_digest(services, case_id), highlight=False, markup=False)
     elif what == "tasks":
         for t in store.list_tasks(case_id):
             console.print(Panel(t["result"].model_dump_json(indent=1) if t["result"] else t["status"],
-                                title=f"{t['id']} {t['task'].title}"))
-    elif what == "findings":
-        table = Table("id", "task", "status", "conf", "kind", "risk", "statement", "evidence")
-        for f in store.list_findings(case_id):
-            table.add_row(f.id, f.task_id, f.status, f.confidence, f.kind, "⚠" if f.risk_flag else "",
-                          f.statement, ",".join(f.evidence_ids))
-        console.print(table)
+                                title=f"{t['id']} {t['task'].question[:80]}"))
     elif what == "sources":
-        table = Table("id", "tier", "method", "chars", "title", "url")
+        table = Table("id", "tier", "method", "chars", "pages", "links", "title", "url")
         for s in store.list_sources(case_id):
-            table.add_row(s.id, s.tier, s.method, str(s.chars), s.title[:50], s.final_url)
+            table.add_row(s.id, s.tier, s.method, str(s.chars), str(s.pages or ""), str(s.links or ""),
+                          s.title[:50], s.final_url)
         console.print(table)
-    elif what == "evidence":
-        for e in store.list_evidence(case_id):
-            console.print(f"[bold]{e.id}[/] ({e.source_id}, {e.created_by}) {e.note}\n   “{e.quote[:300]}”", highlight=False)
-    elif what == "datapoints":
-        table = Table("id", "metric", "entity", "period", "value", "unit", "evidence")
-        for d in store.list_datapoints(case_id):
-            table.add_row(d.id, d.metric, d.entity, d.period, f"{d.value:,.6g}", d.unit, d.evidence_id)
-        console.print(table)
+    elif what == "references":
+        from .references import digest
+
+        console.print(digest(services, case_id), highlight=False, markup=False)
     elif what == "figures":
         table = Table("id", "v", "status", "kind", "title", "section", "origin", "review")
         for f in store.list_figures(case_id):
@@ -506,32 +496,14 @@ def illustrate(
                 console.print("[red]no report yet[/]")
                 raise typer.Exit(1)
             version, report = latest[0], latest[1]
-            brief = services.store.latest_brief(case_id)
-            stats = await run_illustration(services, case_id, version, report, brief[1] if brief else None,
-                                           feedback=feedback)
+            scope = services.store.latest_scope(case_id)
+            stats = (await run_illustration(services, case_id, version, report, scope[1] if scope else None,
+                                            feedback=feedback or "Revise the figures."))["stats"]
             result = await publish(services, case_id, version)
             console.print(f"figures: {stats}")
             for kind, path in result["files"].items():
                 console.print(f"{kind.upper():<5} [link=file://{path}]{path}[/link]")
             _print_usage(services, case_id)
-        finally:
-            await services.aclose()
-
-    asyncio.run(main())
-
-
-@app.command()
-def ask(case_id: str, question: str, verbose: bool = typer.Option(False, "-v")) -> None:
-    """Ask a follow-up question about a case (conversation memory in sessions.db)."""
-    _setup_logging(verbose)
-    from .roles.qa import ask as qa_ask
-
-    async def main() -> None:
-        services = _services()
-        services.events.subscribe(_print_event)
-        try:
-            answer = await qa_ask(services, case_id, question)
-            console.print(Markdown(str(answer)))
         finally:
             await services.aclose()
 

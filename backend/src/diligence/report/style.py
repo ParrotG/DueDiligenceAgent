@@ -38,6 +38,7 @@ SEVERITY_STYLE = {
     "high": (STATUS["critical"], "octagon-exclamation-point", "High"),
     "medium": (STATUS["serious"], "triangle-exclamation-point", "Medium"),
     "low": (STATUS["warning"], "info", "Low"),
+    "unverified": ("#9c9c9c", "circle-question-mark", "Unverified"),
 }
 
 BODY_FONT = "Calibri"            # Word; LibreOffice substitutes metric-compatible Carlito

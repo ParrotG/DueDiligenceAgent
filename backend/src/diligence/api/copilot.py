@@ -7,9 +7,9 @@ Uses the official ``ag_ui_openai_agents`` integration end to end:
   ``needs_approval=True``: the SDK pauses before running them, the integration ends the AG-UI
   run with a ``tool_approval`` interrupt, and ``resume_tool_calls`` executes the call once the
   user approves it in the panel (server-signed, single use);
-* read-only tools let it answer questions from the case's verified data.
+* read-only tools let it answer questions from the case's own data (board, references, report).
 
-The page's selection (a finding, a report block, an annotation) arrives as AG-UI ``context``
+The page's selection (a reference, a report block, an annotation) arrives as AG-UI ``context``
 and is appended to the instructions.
 """
 
@@ -49,13 +49,15 @@ You are the case assistant of DiligenceBrief, a multi-agent due-diligence system
 human reviewer understand and steer the investigation of case {case_id} ("{title}").
 
 What you can do
-* Answer questions from the case's own data with the read tools: case status, findings (F#)
-  with their verified evidence quotes (E#) and archived sources (S#), report blocks and
-  reviewer annotations (N#). Cite ids like [F3] or [S2]. Never invent facts; say when the case
-  data does not cover a question and suggest additional research instead.
-* Turn the reviewer's wishes into actions: answer the open checkpoint (confirm/revise the
-  brief, approve/revise the plan, accept/revise the report, redo figures, add research) with
-  respond_to_checkpoint, add annotations to report blocks with add_annotation, and pause /
+* Answer questions from the case's own data with the read tools: case status, the investigation
+  board (agreed questions Q# with answers, the supervisor's claims C#, reviewer comments V#),
+  references [n] with their excerpts and assessments, archived sources (S#), report blocks and
+  reviewer annotations (N#). Cite references as [n]. Never invent facts; say when the case data
+  does not cover a question and suggest additional research instead.
+* Turn the reviewer's wishes into actions: answer the open checkpoint (confirm the scope or reply
+  to the clarify agent, continue / finish at the budget, accept / revise the report, redo figures,
+  add research) with respond_to_checkpoint, answer a question the agents asked the user with
+  answer_agent_question, add annotations to report blocks with add_annotation, and pause /
   resume / cancel the background run with control_run. respond_to_checkpoint and control_run
   require the reviewer's approval in the panel; state clearly what you are about to submit.
 * Report revisions work best as annotations (one per issue, anchored to the block); then
@@ -84,56 +86,53 @@ def get_case_status(w: RunContextWrapper[CopilotContext]) -> str:
     c = _ctx(w)
     st = case_state(c.services, c.runs, c.case_id)
     keep = {k: st.get(k) for k in ("title", "status", "stage", "running", "pausing", "interrupt", "counts",
-                                   "total_tokens", "report_version", "report_status",
-                                   "overall_risk", "tasks")}
+                                   "total_tokens", "token_budget", "report_version", "report_status",
+                                   "overall_risk", "tasks", "user_questions")}
     return json.dumps(keep, ensure_ascii=False)
 
 
 @function_tool
-def search_findings(w: RunContextWrapper[CopilotContext], query: str = "", status: str = "", limit: int = 12) -> str:
-    """Search findings (F#) by keywords in their statements.
+def get_board(w: RunContextWrapper[CopilotContext]) -> str:
+    """The investigation board: agreed questions with answers, claims, open review comments,
+    research tasks and questions to the user."""
+    from ..roles.board import board_digest
 
-    Args:
-        query: Keywords ("" = all findings).
-        status: Optional status filter: supported | partial | unsupported | contradicted | pending.
-        limit: Maximum number of findings to return.
-    """
     c = _ctx(w)
-    words = [x for x in re.split(r"\W+", query.lower()) if len(x) > 2]
-    out = []
-    for f in c.services.store.list_findings(c.case_id):
-        if status and f.status != status:
-            continue
-        text = f.statement.lower()
-        score = sum(word in text for word in words) if words else 1
-        if score:
-            out.append((score, f))
-    out.sort(key=lambda x: (-x[0], int(x[1].id[1:]) if x[1].id[1:].isdigit() else 0))
-    rows = [{"id": f.id, "statement": f.statement, "status": f.status, "significance": f.significance,
-             "risk_flag": f.risk_flag, "evidence_ids": f.evidence_ids} for _, f in out[: max(1, min(limit, 40))]]
-    return json.dumps(rows, ensure_ascii=False) if rows else "No matching findings."
+    return board_digest(c.services, c.case_id)[:16000]
 
 
 @function_tool
-def get_finding(w: RunContextWrapper[CopilotContext], finding_id: str) -> str:
-    """A finding with its verified evidence quotes, sources and the fact-checker's note.
+def search_references(w: RunContextWrapper[CopilotContext], query: str, limit: int = 8) -> str:
+    """Search the case's references [n] (excerpts and assessments).
 
     Args:
-        finding_id: Finding id such as "F4".
+        query: Keywords.
+        limit: Maximum number of references.
     """
+    from .. import references as R
+
     c = _ctx(w)
-    store = c.services.store
-    f = next((x for x in store.list_findings(c.case_id) if x.id == finding_id.strip()), None)
-    if f is None:
-        return f"Unknown finding {finding_id}."
-    quotes = []
-    for ev in store.get_evidence(c.case_id, f.evidence_ids):
-        src = store.get_source(c.case_id, ev.source_id)
-        quotes.append({"evidence_id": ev.id, "quote": ev.quote[:800], "source_id": ev.source_id,
-                       "source": f"{src.site}: {src.title}" if src else "", "url": src.final_url if src else ""})
-    return json.dumps({"id": f.id, "statement": f.statement, "kind": f.kind, "status": f.status,
-                       "confidence": f.confidence, "significance": f.significance, "task_id": f.task_id,
-                       "fact_check": f.verifier_note, "evidence": quotes}, ensure_ascii=False)
+    refs = R.search(c.services, c.case_id, query, limit=max(1, min(limit, 15)))
+    if not refs:
+        return "No matching references."
+    sources = {s.id: s for s in c.services.store.list_sources(c.case_id)}
+    return "\n".join(R.ref_digest(r, sources.get(r.source_id), excerpt_chars=240, max_excerpts=2) for r in refs)
+
+
+@function_tool
+def get_reference(w: RunContextWrapper[CopilotContext], n: int) -> str:
+    """A reference [n] with all its excerpts, assessments and the APA entry.
+
+    Args:
+        n: Reference number.
+    """
+    from .. import references as R
+
+    c = _ctx(w)
+    ref = c.services.store.get_reference(c.case_id, int(n))
+    if ref is None:
+        return f"No reference [{n}]."
+    return R.ref_detail(ref, c.services.store.get_source(c.case_id, ref.source_id))[:12000]
 
 
 @function_tool
@@ -243,20 +242,22 @@ def add_annotation(
 @function_tool(needs_approval=True)
 async def respond_to_checkpoint(
     w: RunContextWrapper[CopilotContext],
-    action: Literal["confirm", "revise", "approve", "accept", "figures", "research", "rebrief"],
+    action: Literal["confirm", "reply", "continue", "finish", "accept", "revise", "figures", "research"],
     text: str = "",
-    drop_tasks: list[str] | None = None,
     questions: list[str] | None = None,
     annotation_ids: list[str] | None = None,
+    extra_tokens: int = 0,
 ) -> str:
     """Answer the open workflow checkpoint and continue the investigation (needs the reviewer's approval).
 
     Args:
-        action: brief: confirm | revise; plan: approve | revise; report: accept | revise | figures | research | rebrief.
-        text: Notes / feedback / revision instructions (required for revise, figures and rebrief unless annotations are given).
-        drop_tasks: Plan tasks (T#) to drop when approving the plan.
-        questions: Research questions for the report action "research".
+        action: scope: confirm | reply; budget: continue | finish; report: accept | revise | figures | research.
+        text: Reply to the clarify agent (reply), notes (confirm / continue), or feedback / revision
+            instructions (revise, figures; required unless annotations are given).
+        questions: scope confirm: the final list of questions (default: as proposed); report research:
+            the additional research questions.
         annotation_ids: Annotations (N#) to include in a report revision (default: all open ones).
+        extra_tokens: budget continue: tokens to add (0 = default extension).
     """
     c = _ctx(w)
     store = c.services.store
@@ -266,12 +267,17 @@ async def respond_to_checkpoint(
         return "There is no open checkpoint right now."
     response: dict[str, Any] = {"action": action}
     kind = pending["kind"]
-    if kind == "confirm_brief":
-        response["notes" if action == "confirm" else "feedback"] = text
-    elif kind == "approve_plan":
-        response["feedback"] = text
-        if drop_tasks:
-            response["drop_tasks"] = drop_tasks
+    if kind == "confirm_scope":
+        if action == "reply":
+            response["text"] = text
+        else:
+            response["notes"] = text
+            if questions:
+                response["questions"] = [{"question": q, "why": ""} for q in questions]
+    elif kind == "budget":
+        response["notes"] = text
+        if extra_tokens:
+            response["extra_tokens"] = extra_tokens
     else:
         response["instructions" if action == "revise" else "feedback"] = text
         if questions:
@@ -285,6 +291,32 @@ async def respond_to_checkpoint(
     store_note = f"checkpoint {kind}: {action} submitted via the assistant"
     c.services.events.emit(c.case_id, "human", store_note, agent="copilot", data=response)
     return f"Submitted '{action}' for {kind}; the workflow continues in the background."
+
+
+@function_tool
+def answer_agent_question(w: RunContextWrapper[CopilotContext], item_id: str, answer: str) -> str:
+    """Answer a question the agents asked the user (U#, non-blocking) on the reviewer's behalf.
+
+    Args:
+        item_id: U# id (see get_case_status -> user_questions).
+        answer: The reviewer's answer.
+    """
+    from ..schemas import UserQuestionRecord
+    from ..storage.store import utcnow
+    from ..workflow.investigation import Investigation
+
+    c = _ctx(w)
+    store = c.services.store
+    item = store.get_item(c.case_id, item_id.strip())
+    if not isinstance(item, UserQuestionRecord) or item.status != "open":
+        return f"{item_id} is not an open question."
+    item.answer, item.status, item.answered_at = answer.strip(), "answered", utcnow()
+    store.save_item(c.case_id, "user_question", item)
+    Investigation(c.services, c.case_id, emit=lambda *a, **k: None).add_news(
+        f"The user answered {item.id} ({item.question}): {item.answer}")
+    c.services.events.emit(c.case_id, "user_question", f"{item.id} answered via the assistant", agent="copilot",
+                           data={"item": item.id, "answered": True})
+    return f"{item.id} answered; the supervisor receives it in its next round."
 
 
 @function_tool(needs_approval=True)
@@ -312,15 +344,15 @@ async def control_run(w: RunContextWrapper[CopilotContext], command: Literal["re
     return "Resumed."
 
 
-READ_TOOLS = [get_case_status, search_findings, get_finding, search_sources, get_report_outline,
+READ_TOOLS = [get_case_status, get_board, search_references, get_reference, search_sources, get_report_outline,
               get_report_block, list_annotations]
-ACTION_TOOLS = [add_annotation, respond_to_checkpoint, control_run]
+ACTION_TOOLS = [add_annotation, respond_to_checkpoint, answer_agent_question, control_run]
 
 
 def section_label(store, case_id: str, version: int, block: str) -> str:
     head = block.split(".", 1)[0]
     fixed = {"exec": "Executive summary", "glance": "Subject at a glance", "risk": "Key risks", "tl": "Timeline",
-             "gap": "Information gaps and limitations", "cover": "Cover", "fig": "Figure", "figure": "Figure"}
+             "gap": "Unverified points and limitations", "cover": "Cover", "fig": "Figure", "figure": "Figure"}
     if head in fixed:
         return fixed[head]
     if m := re.fullmatch(r"s(\d+)", head):

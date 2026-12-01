@@ -1,7 +1,6 @@
 import type {
-  Annotation, AnnotationKind, CaseEvent, CaseState, CaseSummary, Datapoint, DiffResult, Evidence, Figure,
-  Finding, PendingInterrupt, ReportVersion, ResearchBrief, ResearchPlan, SettingsView, Source, SystemCheck,
-  TaskRow, Usage,
+  Annotation, AnnotationKind, Board, CaseEvent, CaseScope, CaseState, CaseSummary, ChatTurn, DiffResult, Figure,
+  PendingInterrupt, Reference, ReportVersion, SettingsView, Source, SystemCheck, TaskRow, Usage, UserQuestion,
 } from "./types";
 
 export class ApiError extends Error {
@@ -40,16 +39,16 @@ export const api = {
   events: (id: string, after = 0) => req<CaseEvent[]>("GET", `${c(id)}/events?after=${after}&limit=5000`),
   interrupt: (id: string) => req<PendingInterrupt | null>("GET", `${c(id)}/interrupt`),
   usage: (id: string) => req<Usage>("GET", `${c(id)}/usage`),
-  brief: (id: string) => req<{ version: number; confirmed: boolean; brief: ResearchBrief } | null>("GET", `${c(id)}/brief`),
-  plan: (id: string) => req<{ version: number; approved: boolean; plan: ResearchPlan } | null>("GET", `${c(id)}/plan`),
+  scope: (id: string) => req<{ version: number; confirmed: boolean; scope: CaseScope | null; conversation: ChatTurn[];
+                                token_budget?: number }>("GET", `${c(id)}/scope`),
+  board: (id: string) => req<Board>("GET", `${c(id)}/board`),
+  answerUserQuestion: (id: string, qid: string, answer: string) =>
+    req<UserQuestion>("POST", `${c(id)}/user_questions/${qid}`, { answer }),
   tasks: (id: string) => req<TaskRow[]>("GET", `${c(id)}/tasks`),
   sources: (id: string) => req<Source[]>("GET", `${c(id)}/sources`),
   sourceText: (id: string, sid: string) => req<string>("GET", `${c(id)}/sources/${sid}/text`),
-  evidence: (id: string) => req<Evidence[]>("GET", `${c(id)}/evidence`),
-  findings: (id: string) => req<Finding[]>("GET", `${c(id)}/findings`),
-  judgeFinding: (id: string, fid: string, status: string, note: string) =>
-    req<Finding>("PATCH", `${c(id)}/findings/${fid}`, { status, note }),
-  datapoints: (id: string) => req<Datapoint[]>("GET", `${c(id)}/datapoints`),
+  references: (id: string) => req<Reference[]>("GET", `${c(id)}/references`),
+  reference: (id: string, n: number) => req<Reference>("GET", `${c(id)}/references/${n}`),
   figures: (id: string, version?: number) =>
     req<Figure[]>("GET", `${c(id)}/figures${version !== undefined ? `?version=${version}` : ""}`),
   reports: (id: string) => req<ReportVersion[]>("GET", `${c(id)}/reports`),

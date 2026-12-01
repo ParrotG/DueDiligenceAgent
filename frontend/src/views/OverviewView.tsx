@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, Circle, CircleDot, RotateCcw } from "lucide-react";
+import { AlertTriangle, Check, Circle, CircleDot, MessageCircleQuestion, RotateCcw } from "lucide-react";
+import { useState } from "react";
 import { api } from "@/lib/api";
 import { retryTasks } from "@/lib/live";
 import { useLiveCase, useUi } from "@/lib/store";
-import { cn, FINDING_STATUS, fmtTokens, RISK_STYLE, SEVERITY } from "@/lib/utils";
-import { Badge, Button, Card, Empty, ErrorNote, Spinner, Tip } from "@/components/ui";
+import type { UserQuestion } from "@/lib/types";
+import { cn, fmtTime, fmtTokens, QUESTION_STATUS, RISK_STYLE } from "@/lib/utils";
+import { Badge, Button, Card, Empty, ErrorNote, Input, Spinner, Tip } from "@/components/ui";
 
-const RETRYABLE = ["failed", "partial", "skipped"];
+const RETRYABLE = ["failed", "partial"];
 
 export function OverviewView({ caseId }: { caseId: string }) {
   const live = useLiveCase(caseId);
@@ -27,7 +29,9 @@ export function OverviewView({ caseId }: { caseId: string }) {
   if (!st) return <div className="flex justify-center py-16"><Spinner /></div>;
 
   const risks = Object.entries(report.data ?? {}).filter(([k]) => k.startsWith("risk.")).slice(0, 6);
-  const fbs = st.counts.findings_by_status;
+  const qbs = st.counts.questions_by_status;
+  const progress = live.events.filter((e) => e.kind === "progress" || e.kind === "supervisor").slice(-4).reverse();
+  const budgetShare = st.token_budget ? Math.min(1, st.total_tokens / st.token_budget) : 0;
   return (
     <div className="h-full overflow-y-auto p-4 scroll-thin">
       <div className="mx-auto flex max-w-5xl flex-col gap-4">
@@ -42,30 +46,61 @@ export function OverviewView({ caseId }: { caseId: string }) {
           )}
         </Card>
 
+        {st.user_questions.length > 0 && (
+          <Card title="The agents ask you" className="border-warning/50">
+            <ul className="divide-y divide-line-2">
+              {st.user_questions.map((u) => <UserQuestionItem key={u.id} caseId={caseId} u={u} />)}
+            </ul>
+          </Card>
+        )}
+
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Stat label="Archived sources" value={st.counts.sources} onClick={() => setTab("evidence")} />
-          <Stat label="Verified quotes" value={st.counts.evidence} onClick={() => setTab("evidence")} />
-          <Stat label="Findings" value={st.counts.findings} onClick={() => setTab("evidence")}
+          <Stat label="Questions" value={st.counts.questions} onClick={() => setTab("board")}
                 sub={<div className="flex flex-wrap gap-1">
-                  {Object.entries(fbs).map(([k, v]) => (
-                    <Badge key={k} className={FINDING_STATUS[k]?.cls}>{v} {FINDING_STATUS[k]?.label ?? k}</Badge>
+                  {Object.entries(qbs).map(([k, v]) => (
+                    <Badge key={k} className={QUESTION_STATUS[k]?.cls}>{v} {QUESTION_STATUS[k]?.label ?? k}</Badge>
                   ))}
                 </div>} />
+          <Stat label="Claims" value={st.counts.claims} onClick={() => setTab("board")}
+                sub={st.counts.reviews_open ? <span className="text-[11.5px] text-[#8a6100]">{st.counts.reviews_open} open review comment(s)</span> : undefined} />
+          <Stat label="References" value={st.counts.references} onClick={() => setTab("references")}
+                sub={<span className="text-[11.5px] text-ink-3">{st.counts.excerpts} excerpts · {st.counts.sources} sources archived</span>} />
           <Stat label="Tokens used" value={fmtTokens(st.total_tokens)}
-                sub={<span className="text-[11.5px] text-ink-3">live · all agents</span>} />
+                sub={st.token_budget ? (
+                  <div className="w-full">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-line-2">
+                      <div className={cn("h-full rounded-full", budgetShare >= 1 ? "bg-critical" : budgetShare >= 0.8 ? "bg-warning" : "bg-accent-2")}
+                           style={{ width: `${Math.round(budgetShare * 100)}%` }} />
+                    </div>
+                    <span className="text-[11.5px] text-ink-3">of {fmtTokens(st.token_budget)} reference budget</span>
+                  </div>
+                ) : <span className="text-[11.5px] text-ink-3">live · all agents</span>} />
         </div>
+
+        {progress.length > 0 && (
+          <Card title="Progress">
+            <ul className="flex flex-col gap-1.5 p-3.5 text-[13px]">
+              {progress.map((e) => (
+                <li key={e.id} className={cn("rounded-md px-3 py-2", e.kind === "progress" ? "bg-accent-soft/50" : "bg-canvas")}>
+                  <div className="mb-0.5 text-[11px] text-ink-3">{e.kind === "progress" ? "Reviewer" : "Supervisor"} · {fmtTime(e.ts)}</div>
+                  {e.message}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
 
         <div className="grid gap-4 lg:grid-cols-2">
           <Card title="Research tasks" actions={
             <div className="flex items-center gap-2">
               {!st.running && st.tasks.some((t) => RETRYABLE.includes(t.status)) && (
-                <Tip content="Run failed, partial and skipped tasks again (archived sources and evidence are reused)">
+                <Tip content="Run failed and partial tasks again (archived sources and references are reused)">
                   <Button size="sm" variant="outline" loading={retry.isPending} onClick={() => retry.mutate()}>
                     <RotateCcw className="size-3.5" /> Retry failed tasks
                   </Button>
                 </Tip>
               )}
-              <button className="text-[12px] text-accent-2 hover:underline" onClick={() => setTab("plan")}>Plan →</button>
+              <button className="text-[12px] text-accent-2 hover:underline" onClick={() => setTab("board")}>Board →</button>
             </div>}>
             {retry.isError && <div className="px-3.5 pt-2"><ErrorNote error={retry.error} /></div>}
             {st.tasks.length ? (
@@ -74,12 +109,12 @@ export function OverviewView({ caseId }: { caseId: string }) {
                   <li key={t.id} className="flex items-center gap-2.5 px-3.5 py-2 text-[13px]">
                     <TaskDot status={t.status} />
                     <span className="w-8 shrink-0 text-[12px] text-ink-3">{t.id}</span>
-                    <span className="min-w-0 flex-1 truncate">{t.title}</span>
-                    <Badge className={SEVERITY[t.priority]?.cls}>{t.priority}</Badge>
+                    <span className="min-w-0 flex-1 truncate">{t.question}</span>
+                    {t.refs > 0 && <Badge>{t.refs} ref{t.refs === 1 ? "" : "s"}</Badge>}
                   </li>
                 ))}
               </ul>
-            ) : <Empty title="No plan yet" className="py-6">Tasks appear once the research plan is drafted.</Empty>}
+            ) : <Empty title="No research yet" className="py-6">The supervisor delegates research once the questions are agreed.</Empty>}
           </Card>
 
           <Card title={latest ? `Report v${latest.version}` : "Report"}
@@ -100,7 +135,7 @@ export function OverviewView({ caseId }: { caseId: string }) {
                   </ul>
                 )}
               </div>
-            ) : <Empty title="No report yet" className="py-6">The report is drafted after research and fact-checking.</Empty>}
+            ) : <Empty title="No report yet" className="py-6">The report is written once the supervisor and the reviewer consider the investigation complete.</Empty>}
           </Card>
         </div>
 
@@ -159,8 +194,35 @@ function Stat({ label, value, sub, onClick }: { label: string; value: React.Reac
   );
 }
 
+function UserQuestionItem({ caseId, u }: { caseId: string; u: UserQuestion }) {
+  const [answer, setAnswer] = useState("");
+  const qc = useQueryClient();
+  const send = useMutation({
+    mutationFn: () => api.answerUserQuestion(caseId, u.id, answer.trim()),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["case", caseId] }); qc.invalidateQueries({ queryKey: ["board", caseId] }); },
+  });
+  return (
+    <li className="flex flex-col gap-1.5 px-3.5 py-2.5 text-[13px]">
+      <div className="flex items-start gap-2">
+        <MessageCircleQuestion className="mt-0.5 size-4 shrink-0 text-warning" />
+        <div className="flex-1">
+          <div className="font-medium">{u.question}</div>
+          <div className="text-[12px] text-ink-3">Until you answer, the agents assume: {u.default_assumption || "–"}</div>
+        </div>
+      </div>
+      {send.isSuccess ? <div className="pl-6 text-[12px] text-good">Answer sent; the supervisor receives it in its next round.</div> : (
+        <form className="flex gap-1.5 pl-6" onSubmit={(e) => { e.preventDefault(); if (answer.trim()) send.mutate(); }}>
+          <Input value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" className="h-7 flex-1 text-[12.5px]" />
+          <Button size="sm" variant="primary" type="submit" disabled={!answer.trim()} loading={send.isPending}>Answer</Button>
+        </form>
+      )}
+      <ErrorNote error={send.error} />
+    </li>
+  );
+}
+
 export function TaskDot({ status }: { status: string }) {
   const cls = status === "done" ? "bg-good" : status === "running" ? "pulse-dot bg-accent-2" : status === "failed" ? "bg-critical"
-    : status === "partial" ? "bg-warning" : status === "skipped" ? "bg-ink-3" : "bg-[#cfd3da]";
+    : status === "partial" ? "bg-warning" : status === "cancelled" ? "bg-ink-3" : "bg-[#cfd3da]";
   return <span className={cn("size-2 shrink-0 rounded-full", cls)} title={status} />;
 }

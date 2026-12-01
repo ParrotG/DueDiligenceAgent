@@ -10,7 +10,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -25,42 +25,30 @@ CREATE TABLE IF NOT EXISTS cases (
     request       TEXT NOT NULL,
     status        TEXT NOT NULL,
     total_tokens  INTEGER NOT NULL DEFAULT 0,
-    counters      TEXT NOT NULL DEFAULT '{}',   -- JSON: per-prefix id counters (S, E, F)
-    meta          TEXT NOT NULL DEFAULT '{}',   -- JSON: intake result, reviewer notes/feedback
+    counters      TEXT NOT NULL DEFAULT '{}',   -- JSON: per-prefix id counters (S, R, T, Q, C ...)
+    meta          TEXT NOT NULL DEFAULT '{}',   -- JSON: clarify dialogue, budget, revision notes ...
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 );
 
--- Versioned research briefs (stage 2).
-CREATE TABLE IF NOT EXISTS briefs (
+-- Case scope agreed with the user (clarify stage), versioned.
+CREATE TABLE IF NOT EXISTS scopes (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     case_id     TEXT NOT NULL REFERENCES cases(id),
     version     INTEGER NOT NULL,
-    data        TEXT NOT NULL,                 -- JSON ResearchBrief
+    data        TEXT NOT NULL,                 -- JSON CaseScope
     confirmed   INTEGER NOT NULL DEFAULT 0,
-    user_notes  TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL
 );
 
--- Versioned research plans (stage 3).
-CREATE TABLE IF NOT EXISTS plans (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    case_id     TEXT NOT NULL REFERENCES cases(id),
-    version     INTEGER NOT NULL,
-    data        TEXT NOT NULL,                 -- JSON ResearchPlan
-    approved    INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL
-);
-
--- Research tasks assigned to workers (stage 4).
+-- Research tasks delegated by the supervisor.
 CREATE TABLE IF NOT EXISTS tasks (
     case_id     TEXT NOT NULL REFERENCES cases(id),
     id          TEXT NOT NULL,
-    plan_version INTEGER NOT NULL,
     data        TEXT NOT NULL,                 -- JSON ResearchTask
-    status      TEXT NOT NULL,                 -- pending | running | done | failed | skipped
-    result      TEXT,                          -- JSON SubReport
-    rounds      INTEGER NOT NULL DEFAULT 0,
+    status      TEXT NOT NULL,                 -- pending | running | done | partial | failed | cancelled
+    result      TEXT,                          -- JSON ResearchReport
+    refs        TEXT NOT NULL DEFAULT '[]',    -- JSON list of reference numbers recorded by the task
     error       TEXT,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
@@ -77,11 +65,14 @@ CREATE TABLE IF NOT EXISTS sources (
     site         TEXT NOT NULL DEFAULT '',
     published    TEXT,
     fetched_at   TEXT NOT NULL,
-    method       TEXT NOT NULL,                -- httpx | playwright | pdf | snippet
+    method       TEXT NOT NULL,                -- httpx | playwright | pdf
     content_hash TEXT NOT NULL,
     tier         TEXT NOT NULL,                -- official | major_media | reference | other
     path         TEXT NOT NULL,
     chars        INTEGER NOT NULL,
+    author       TEXT NOT NULL DEFAULT '',
+    pages        INTEGER NOT NULL DEFAULT 0,
+    links        INTEGER NOT NULL DEFAULT 0,
     added_by     TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (case_id, id)
 );
@@ -93,55 +84,30 @@ CREATE VIRTUAL TABLE IF NOT EXISTS source_fts USING fts5(
     tokenize = 'porter unicode61'
 );
 
--- Verbatim quotes extracted from sources (verified against the archived text).
-CREATE TABLE IF NOT EXISTS evidence (
+-- References: one per cited source, numbered [1], [2] ... per case (excerpts + assessments).
+CREATE TABLE IF NOT EXISTS refs (
     case_id     TEXT NOT NULL REFERENCES cases(id),
-    id          TEXT NOT NULL,
+    n           INTEGER NOT NULL,
     source_id   TEXT NOT NULL,
-    quote       TEXT NOT NULL,
-    char_start  INTEGER,
-    char_end    INTEGER,
-    note        TEXT NOT NULL DEFAULT '',
-    task_id     TEXT,
-    created_by  TEXT NOT NULL DEFAULT '',
+    data        TEXT NOT NULL,                 -- JSON ReferenceRecord
     created_at  TEXT NOT NULL,
-    PRIMARY KEY (case_id, id)
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (case_id, n)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS ix_refs_source ON refs(case_id, source_id);
 
--- Findings (claims) produced by workers and checked by the verifier.
-CREATE TABLE IF NOT EXISTS findings (
-    case_id       TEXT NOT NULL REFERENCES cases(id),
-    id            TEXT NOT NULL,
-    task_id       TEXT NOT NULL,
-    statement     TEXT NOT NULL,
-    kind          TEXT NOT NULL,               -- fact | allegation | assessment
-    significance  TEXT NOT NULL,               -- high | medium | low
-    risk_flag     INTEGER NOT NULL DEFAULT 0,
-    confidence    TEXT NOT NULL,               -- high | medium | low
-    evidence_ids  TEXT NOT NULL,               -- JSON list
-    status        TEXT NOT NULL,               -- draft | supported | partial | unsupported | contradicted | dropped
-    verifier_note TEXT NOT NULL DEFAULT '',
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL,
-    PRIMARY KEY (case_id, id)
-);
-
--- Quantitative datapoints (metric/value/period) backed by one evidence quote.
-CREATE TABLE IF NOT EXISTS datapoints (
+-- Investigation board: questions (Q#), claims (C#), reviews (V#), questions to the user (U#).
+CREATE TABLE IF NOT EXISTS board (
     case_id     TEXT NOT NULL REFERENCES cases(id),
+    kind        TEXT NOT NULL,                 -- question | claim | review | user_question
     id          TEXT NOT NULL,
-    metric      TEXT NOT NULL,
-    value       REAL NOT NULL,
-    unit        TEXT NOT NULL,
-    period      TEXT NOT NULL,
-    entity      TEXT NOT NULL DEFAULT '',
-    evidence_id TEXT NOT NULL,
-    note        TEXT NOT NULL DEFAULT '',
-    task_id     TEXT,
-    created_by  TEXT NOT NULL DEFAULT '',
+    data        TEXT NOT NULL,                 -- JSON record of the kind
+    status      TEXT NOT NULL,
     created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
     PRIMARY KEY (case_id, id)
 );
+CREATE INDEX IF NOT EXISTS ix_board_kind ON board(case_id, kind);
 
 -- Figures (charts, diagrams, screenshots, reference images) for a report version.
 CREATE TABLE IF NOT EXISTS figures (
@@ -199,7 +165,7 @@ CREATE TABLE IF NOT EXISTS chat_threads (
 CREATE TABLE IF NOT EXISTS interrupts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     case_id     TEXT NOT NULL REFERENCES cases(id),
-    kind        TEXT NOT NULL,                 -- confirm_brief | approve_plan | review_report
+    kind        TEXT NOT NULL,                 -- confirm_scope | budget | review_report
     payload     TEXT NOT NULL,
     response    TEXT,
     status      TEXT NOT NULL,                 -- open | resolved

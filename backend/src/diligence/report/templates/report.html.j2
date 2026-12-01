@@ -22,9 +22,7 @@
   <figcaption><strong>Figure {{ f.no }}.</strong> {{ f.caption }} <span class="credit">Source: {{ f.credit }}.</span></figcaption>
 </figure>
 {%- endmacro %}
-{% macro cites(ids) -%}
-{% for fid in ids %}<a class="cite" href="#{{ fid }}" data-ref="{{ fid }}">[{{ fid }}]</a>{% if not loop.last %} {% endif %}{% endfor %}
-{%- endmacro %}
+{% macro cites(nums) -%}{{ cite_links(nums) }}{%- endmacro %}
 {% macro heading(s, level=1) -%}
 <h{{ level + 1 }} id="{{ s.anchor }}" class="section-heading">{{ icon(s.icon, style.ACCENT, 20) }}<span>{{ s.heading }}</span></h{{ level + 1 }}>
 {%- endmacro %}
@@ -33,7 +31,7 @@
   <div class="kicker">{{ b.organisation | upper }} · PRELIMINARY DUE-DILIGENCE BRIEF</div>
   <h1 class="title" data-block="cover.title">{{ rep.title }}</h1>
   <div class="subject">{{ rep.subject }}</div>
-  {% if b.brief and b.brief.investigation_purpose %}<div class="purpose">Purpose: {{ b.brief.investigation_purpose }}</div>{% endif %}
+  {% if b.scope and b.scope.purpose %}<div class="purpose">Purpose: {{ b.scope.purpose }}</div>{% endif %}
   <div class="badge" style="background: {{ risk.color }}; color: {{ risk.ink }}">
     {{ icon(risk.icon, risk.ink, 22, 2.25) }}<span>OVERALL RISK: {{ risk.label }}</span>
   </div>
@@ -73,7 +71,7 @@
     <tr data-block="glance.{{ loop.index }}"><th>{{ icon(row.icon, style.ACCENT, 15) }}<span>{{ row.label }}</span></th><td>{{ row.value }}</td></tr>
     {% endfor %}
   </table>
-  <p class="small">Profile from the scoping stage (sources {{ glance.sources or "-" }}); identity details should be confirmed against registry records.</p>
+  <p class="small">Profile from the scoping stage; identity details should be confirmed against registry records.</p>
 </section>
 {% endif %}
 
@@ -81,13 +79,13 @@
 <section class="chapter" data-section="risks" data-heading="Key risks">
   {{ heading(risks) }}
   <table class="grid risks">
-    <thead><tr><th class="c-sev">Severity</th><th>Risk</th><th class="c-ev">Evidence</th></tr></thead>
+    <thead><tr><th class="c-sev">Severity</th><th>Risk</th><th class="c-ev">References</th></tr></thead>
     <tbody>
     {% for row in risks.rows %}
     <tr data-block="risk.{{ loop.index }}">
       <td class="sev" style="background: {{ row.sev.color }}; color: {{ row.sev.ink }}">{{ icon(row.sev.icon, row.sev.ink, 14, 2.25) }}<span>{{ row.sev.label }}</span></td>
       <td><div class="risk-title">{{ row.k.title }}</div><div>{{ rich(row.k.description) }}</div></td>
-      <td class="refs">{{ cites(row.k.finding_ids) }}</td>
+      <td class="refs">{{ cites(row.k.refs) }}</td>
     </tr>
     {% endfor %}
     </tbody>
@@ -110,10 +108,10 @@
   {% for f in timeline.figures %}{{ figure(f) }}{% endfor %}
   {% if timeline.rows %}
   <table class="grid timeline">
-    <thead><tr><th class="c-date">Date</th><th>Event</th><th class="c-ev">Evidence</th></tr></thead>
+    <thead><tr><th class="c-date">Date</th><th>Event</th><th class="c-ev">References</th></tr></thead>
     <tbody>
     {% for e in timeline.rows %}
-    <tr data-block="tl.{{ loop.index }}"><td class="date">{{ e.date }}</td><td>{{ rich(e.event) }}</td><td class="refs">{{ cites(e.finding_ids) }}</td></tr>
+    <tr data-block="tl.{{ loop.index }}"><td class="date">{{ e.date }}</td><td>{{ rich(e.event) }}</td><td class="refs">{{ cites(e.refs) }}</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -122,46 +120,39 @@
 {% endif %}
 
 {% if gaps %}
-<section class="chapter" data-section="gaps" data-heading="Information gaps and limitations">
+<section class="chapter" data-section="gaps" data-heading="{{ gaps.heading }}">
   {{ heading(gaps) }}
   <ul>{% for g in rep.information_gaps %}<li data-block="gap.{{ loop.index }}">{{ rich(g) }}</li>{% endfor %}</ul>
 </section>
 {% endif %}
 
 {# ------------------------------------------------------------------ appendices #}
-{% if evidence %}
-<section class="chapter appendix" data-section="appendix-a" data-heading="{{ evidence.heading }}">
-  {{ heading(evidence) }}
-  <p class="small">Each finding cited in this report with its verified verbatim quotes. Quotes were matched against the archived source text; findings were then checked by a fact-checking agent.</p>
-  {% for it in evidence["items"] %}
-  <div class="finding" id="{{ it.f.id }}" data-finding="{{ it.f.id }}">
-    <div class="finding-head"><strong>{{ it.f.id }}</strong>
-      <span class="muted">· {{ it.f.status }} · {{ it.f.confidence }} confidence · {{ it.f.kind }}{% if it.f.risk_flag %} · risk flag{% endif %}</span></div>
-    <p class="statement">{{ it.f.statement }}</p>
-    {% for q in it.quotes %}
-    <p class="quote"><a class="cite" href="#{{ q.ev.source_id }}" data-ref="{{ q.ev.source_id }}">[{{ q.ev.source_id }}]</a>
-      {% if q.src %}<span class="muted">{{ q.src.site }} ({{ q.src.tier }}):</span>{% endif %}
-      <em data-evidence="{{ q.ev.id }}">“{{ q.text }}”</em></p>
-    {% endfor %}
-    {% if it.f.verifier_note %}<p class="small factcheck"><strong>Fact-check:</strong> {{ it.f.verifier_note }}</p>{% endif %}
-  </div>
+{% if refs %}
+<section class="chapter appendix" data-section="appendix-a" data-heading="{{ refs.heading }}">
+  {{ heading(refs) }}
+  <p class="small">Sources cited in this report, numbered in order of first citation. Quoted excerpts were matched against the archived copy of each source; the assessment is the research agents' evaluation of provenance, independence, consistency and timeliness.</p>
+  <ol class="references">
+  {% for r in refs["items"] %}
+    <li id="ref-{{ r.no }}" data-ref="{{ r.n }}" value="{{ r.no }}">
+      <div class="apa">{{ rich(r.apa) }}</div>
+      <div class="small muted">{{ r.tags }}</div>
+      {% for e in r.excerpts %}<p class="quote"><em>“{{ e.text }}”</em>{% if e.page %} <span class="muted">(p. {{ e.page }})</span>{% endif %}{% if e.kind == "summary" %} <span class="muted">(summary)</span>{% endif %}</p>{% endfor %}
+      {% if r.assessment %}<p class="small factcheck"><strong>Assessment:</strong> {{ r.assessment }}</p>{% endif %}
+    </li>
   {% endfor %}
+  </ol>
 </section>
 {% endif %}
 
-{% if sources %}
-<section class="chapter appendix-cont" data-section="appendix-b" data-heading="{{ sources.heading }}">
-  {{ heading(sources) }}
+{% if questions %}
+<section class="chapter appendix-cont" data-section="appendix-b" data-heading="{{ questions.heading }}">
+  {{ heading(questions) }}
+  <p class="small">The questions agreed with the requester before the investigation, and how far they could be answered.</p>
   <table class="grid sources">
-    <thead><tr><th class="c-id">ID</th><th>Source</th><th class="c-dates">Dates</th></tr></thead>
+    <thead><tr><th class="c-id">ID</th><th>Question</th><th class="c-dates">Outcome</th></tr></thead>
     <tbody>
-    {% for s in sources.rows %}
-    <tr id="{{ s.id }}" data-source="{{ s.id }}">
-      <td><strong>{{ s.id }}</strong></td>
-      <td><div>{{ s.title or s.final_url }}</div>
-        <div class="small">{{ s.site }} · {{ s.tier | replace("_", " ") }} · <a class="ext" href="{{ s.final_url }}">{{ s.final_url | truncate(90, True, "…") }}</a></div></td>
-      <td class="small">{% if s.published %}Published {{ s.published[:10] }}<br>{% endif %}Accessed {{ s.fetched_at[:10] }}</td>
-    </tr>
+    {% for q in questions.rows %}
+    <tr><td><strong>{{ q.id }}</strong></td><td>{{ q.question }}</td><td class="small">{{ q.status | replace("_", " ") }}{% if q.confidence %} · {{ q.confidence }} confidence{% endif %}</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -172,19 +163,6 @@
 <section class="chapter appendix-cont" data-section="appendix-c" data-heading="{{ figures_appendix.heading }}">
   {{ heading(figures_appendix) }}
   {% for f in figures_appendix.figures %}{{ figure(f) }}{% endfor %}
-  {% if figures_appendix.datapoints %}
-  <h3>Quantitative data used in charts</h3>
-  <table class="grid data">
-    <thead><tr><th>ID</th><th>Metric</th><th>Period</th><th>Value</th><th>Evidence</th></tr></thead>
-    <tbody>
-    {% for row in figures_appendix.datapoints %}
-    <tr><td>{{ row.d.id }}</td><td>{{ row.d.metric }}{% if row.d.entity %} ({{ row.d.entity }}){% endif %}</td>
-      <td>{{ row.d.period }}</td><td class="num">{{ row.value }}</td>
-      <td>{{ row.d.evidence_id }}{% if row.source_id %} <a class="cite" href="#{{ row.source_id }}" data-ref="{{ row.source_id }}">[{{ row.source_id }}]</a>{% endif %}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% endif %}
   <h3>Figure provenance</h3>
   <ul class="provenance">
   {% for p in figures_appendix.provenance %}

@@ -40,26 +40,22 @@ resume_attempts = 2
 
 [llm.role_models]
 # Per-role model overrides; empty string = use llm.model.
-intake = ""
-brief = ""
-planner = ""
+clarify = ""
+supervisor = ""
 researcher = ""
-critic = ""
-verifier = ""
+reviewer = ""
 synthesizer = ""
 editor = ""
 illustrator = ""
 copilot = ""
 
 [llm.role_reasoning_effort]
-# Per-role reasoning effort; "" = use llm.reasoning_effort. Typical trade-off: cheap/fast for
-# routing and critique, deeper thinking for planning, verification and report writing.
-intake = ""
-brief = ""
-planner = ""
+# Per-role reasoning effort; "" = use llm.reasoning_effort. Typical trade-off: deeper thinking for
+# the supervisor and the reviewer (they reason about the evidence), cheaper for research agents.
+clarify = ""
+supervisor = ""
 researcher = ""
-critic = ""
-verifier = ""
+reviewer = ""
 synthesizer = ""
 editor = ""
 illustrator = ""
@@ -102,6 +98,14 @@ timeout_s = 20
 max_bytes = 8_000_000
 # Extracted text is truncated to this many characters before entering the library.
 max_chars = 60_000
+# PDFs: "docling" = page-marked layout text from docling's native (model-free) pipeline, so table
+# rows stay on one line and agents can read / search / view individual pages; "pypdf" = plain text.
+pdf_engine = "docling"
+max_pdf_bytes = 40_000_000
+max_pdf_pages = 400
+max_pdf_chars = 1_500_000
+# Hyperlinks kept per archived page (agents follow them with list_links).
+max_links = 400
 min_text_chars = 400          # below this, the static fetch is treated as failed
 playwright_enabled = true     # fallback renderer for JS-heavy pages (only when needed)
 playwright_timeout_s = 30
@@ -125,42 +129,39 @@ sessions_db = "sessions.db"
 [workflow]
 # Language of the final report.
 report_language = "English"
-# Human-in-the-loop checkpoints (the CLI `--auto` flag bypasses them).
-confirm_brief = true
-approve_plan = true
+# Human checkpoints (the CLI `--auto` flag bypasses them): agree on the scope and questions
+# before the investigation starts, and review the drafted report.
+confirm_scope = true
 review_report = true
-brief_max_turns = 16
-planner_max_turns = 6
-max_tasks = 6
-max_parallel_workers = 3
-# Researcher <-> Critic loop per task.
-worker_max_rounds = 2
-researcher_max_turns = 24
-critic_max_turns = 4
-# Extra turns after max_turns in which researcher/verifier may only record evidence from sources
-# already read (no more searching) before giving their final output. 0 = answer immediately.
-salvage_turns = 8
-verifier_max_turns = 12
-synthesizer_max_turns = 6
+clarify_max_turns = 16
+# Investigation. The supervisor delegates research tasks, maintains the investigation board and
+# plans against a reference token budget for the whole case (live usage is shown in the UI).
+# Near the budget it wraps up or asks the user for more; at the budget no new research starts
+# until the user decides. 0 = no reference budget.
+token_budget = 8_000_000
+budget_warning = 0.8
+max_parallel_research = 3
+max_research_tasks = 16       # reference for the supervisor, not a hard limit
+supervisor_max_turns = 16     # tool calls within one supervisor round
+supervisor_max_rounds = 30
+# The reviewer challenges the supervisor's reasoning and posts progress notes for the user: on
+# request, before finishing, and after this many completed research tasks (0 = on request only).
+review_every_tasks = 3
+max_finish_reviews = 2
+researcher_max_turns = 30
+reviewer_max_turns = 16
+# Extra turns after max_turns in which a research agent may only record references from sources
+# it already read (no more searching) before giving its final answer. 0 = answer immediately.
+salvage_turns = 6
+synthesizer_max_turns = 14
 # Report revisions: the editor agent first judges the reviewer's annotations / instructions and
 # applies local block edits itself (figures carried over, no illustrator run); only changes with a
 # report-wide effect go to a full synthesizer rewrite. false = always rewrite.
 light_revisions = true
 illustrator_max_turns = 24
 # Per-agent-run tool budgets (web searches / page fetches).
-search_budget = { brief = 8, researcher = 10, verifier = 6, qa = 3 }
-fetch_budget = { brief = 6, researcher = 8, verifier = 5, qa = 3 }
-# Default research dimensions offered to the planner.
-dimensions = [
-  "corporate_identity",        # registration, identifiers, listings, HQ
-  "ownership_control",         # shareholders, parent/subsidiaries, UBO, key executives
-  "financial_health",          # filings, results, auditor, going-concern signals
-  "legal_litigation",          # lawsuits, enforcement, investigations
-  "regulatory_sanctions",      # sanctions, regulator actions, licences
-  "adverse_media",             # fraud, corruption, scandals, negative press
-  "esg_reputation",            # environmental, labour, governance controversies
-  "business_operations",       # products, markets, major customers/partners
-]
+search_budget = { clarify = 8, researcher = 14, reviewer = 6, copilot = 3 }
+fetch_budget = { clarify = 6, researcher = 14, reviewer = 6, copilot = 3 }
 
 [sandbox]
 # Execution sandbox for researcher agents (shell / python / file tools):
@@ -183,11 +184,10 @@ exec_timeout_s = 120
 # Output documents for every report version (data/cases/<id>/reports/report_v<N>.*).
 # The HTML page is always written (web review view and PDF source); "pdf" renders it with WeasyPrint.
 formats = ["md", "html", "pdf"]
-# Run the illustrator agent (visual review, extra charts, screenshots, reference images).
-# false = standard figures rendered from verified data only.
+# Run the illustrator (called by the report writer as a sub-agent: charts from reference data,
+# visual review, evidence screenshots, reference images). false = standard figures only.
 illustrate = true
 max_figures = 8
-max_metric_charts = 3
 max_custom_charts = 3     # charts the illustrator draws itself in the sandbox (matplotlib)
 # Evidence figures (live-page screenshot with the quote highlighted, or an excerpt card from the
 # archived text) and Wikimedia Commons reference images.

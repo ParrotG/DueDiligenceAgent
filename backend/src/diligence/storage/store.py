@@ -1,4 +1,4 @@
-"""Repository for investigation data (cases, briefs, plans, tasks, evidence, ...).
+"""Repository for investigation data (cases, scope, tasks, sources, references, board, reports ...).
 
 All JSON payloads are pydantic models serialised with ``model_dump_json``. The
 store is intentionally dumb: no business rules beyond id allocation.
@@ -11,19 +11,22 @@ import secrets
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
+from pydantic import BaseModel
+
 from ..schemas import (
     AnnotationRecord,
     AssetRecord,
-    DatapointRecord,
-    EvidenceRecord,
+    CaseScope,
+    ClaimRecord,
     FigureRecord,
     FinalReport,
-    FindingRecord,
-    ResearchBrief,
-    ResearchPlan,
+    QuestionRecord,
+    ReferenceRecord,
+    ResearchReport,
     ResearchTask,
+    ReviewRecord,
     SourceRecord,
-    SubReport,
+    UserQuestionRecord,
 )
 from .db import Database
 
@@ -36,18 +39,25 @@ class CaseStatus:
     """Workflow states persisted in ``cases.status``."""
 
     NEW = "new"
-    BRIEFING = "briefing"
-    AWAIT_BRIEF = "await_brief_confirmation"
-    PLANNING = "planning"
-    AWAIT_PLAN = "await_plan_approval"
-    RESEARCHING = "researching"
-    VERIFYING = "verifying"
+    CLARIFYING = "clarifying"
+    AWAIT_SCOPE = "await_scope_confirmation"
+    INVESTIGATING = "investigating"
+    AWAIT_BUDGET = "await_budget_decision"
     SYNTHESIZING = "synthesizing"
     ILLUSTRATING = "illustrating"
     PUBLISHING = "publishing"
     AWAIT_REVIEW = "await_report_review"
     DONE = "done"
     FAILED = "failed"
+
+
+BOARD_KINDS: dict[str, tuple[str, type[BaseModel]]] = {
+    # kind -> (id prefix, record model)
+    "question": ("Q", QuestionRecord),
+    "claim": ("C", ClaimRecord),
+    "review": ("V", ReviewRecord),
+    "user_question": ("U", UserQuestionRecord),
+}
 
 
 class CaseStore:
@@ -109,12 +119,6 @@ class CaseStore:
                          (json.dumps(meta, ensure_ascii=False), utcnow(), case_id))
         return meta
 
-    def reset_research(self, case_id: str) -> None:
-        """Drop tasks and findings (used when the brief is redone). Sources/evidence are kept."""
-        with self.db.transaction() as conn:
-            conn.execute("DELETE FROM tasks WHERE case_id=?", (case_id,))
-            conn.execute("DELETE FROM findings WHERE case_id=?", (case_id,))
-
     def next_id(self, case_id: str, prefix: str) -> str:
         """Allocate the next short id (``S1``, ``E7`` ...) for a case atomically."""
         with self.db.transaction() as conn:
@@ -124,118 +128,70 @@ class CaseStore:
             conn.execute("UPDATE cases SET counters=? WHERE id=?", (json.dumps(counters), case_id))
         return f"{prefix}{counters[prefix]}"
 
-    # ----------------------------------------------------------------- briefs
-    def save_brief(self, case_id: str, brief: ResearchBrief, user_notes: str = "") -> int:
-        row = self.db.query_one("SELECT MAX(version) v FROM briefs WHERE case_id=?", (case_id,))
+    # ----------------------------------------------------------------- scope
+    def save_scope(self, case_id: str, scope: CaseScope, confirmed: bool = False) -> int:
+        row = self.db.query_one("SELECT MAX(version) v FROM scopes WHERE case_id=?", (case_id,))
         version = (row["v"] or 0) + 1
         self.db.execute(
-            "INSERT INTO briefs(case_id, version, data, user_notes, created_at) VALUES (?,?,?,?,?)",
-            (case_id, version, brief.model_dump_json(), user_notes, utcnow()),
+            "INSERT INTO scopes(case_id, version, data, confirmed, created_at) VALUES (?,?,?,?,?)",
+            (case_id, version, scope.model_dump_json(), int(confirmed), utcnow()),
         )
         return version
 
-    def latest_brief(self, case_id: str) -> tuple[int, ResearchBrief, bool, str] | None:
-        row = self.db.query_one(
-            "SELECT * FROM briefs WHERE case_id=? ORDER BY version DESC LIMIT 1", (case_id,)
-        )
+    def latest_scope(self, case_id: str) -> tuple[int, CaseScope, bool] | None:
+        row = self.db.query_one("SELECT * FROM scopes WHERE case_id=? ORDER BY version DESC LIMIT 1", (case_id,))
         if not row:
             return None
-        return (
-            row["version"],
-            ResearchBrief.model_validate_json(row["data"]),
-            bool(row["confirmed"]),
-            row["user_notes"],
-        )
-
-    def confirm_brief(self, case_id: str, version: int, user_notes: str = "") -> None:
-        self.db.execute(
-            "UPDATE briefs SET confirmed=1, user_notes=? WHERE case_id=? AND version=?",
-            (user_notes, case_id, version),
-        )
-
-    # ------------------------------------------------------------------ plans
-    def save_plan(self, case_id: str, plan: ResearchPlan) -> int:
-        row = self.db.query_one("SELECT MAX(version) v FROM plans WHERE case_id=?", (case_id,))
-        version = (row["v"] or 0) + 1
-        self.db.execute(
-            "INSERT INTO plans(case_id, version, data, created_at) VALUES (?,?,?,?)",
-            (case_id, version, plan.model_dump_json(), utcnow()),
-        )
-        return version
-
-    def latest_plan(self, case_id: str) -> tuple[int, ResearchPlan, bool] | None:
-        row = self.db.query_one(
-            "SELECT * FROM plans WHERE case_id=? ORDER BY version DESC LIMIT 1", (case_id,)
-        )
-        if not row:
-            return None
-        return row["version"], ResearchPlan.model_validate_json(row["data"]), bool(row["approved"])
-
-    def approve_plan(self, case_id: str, version: int) -> None:
-        self.db.execute("UPDATE plans SET approved=1 WHERE case_id=? AND version=?", (case_id, version))
+        return row["version"], CaseScope.model_validate_json(row["data"]), bool(row["confirmed"])
 
     # ------------------------------------------------------------------ tasks
-    def upsert_tasks(self, case_id: str, plan_version: int, tasks: Iterable[ResearchTask]) -> None:
+    def add_task(self, case_id: str, task: ResearchTask) -> None:
         now = utcnow()
-        for task in tasks:
-            self.db.execute(
-                """INSERT INTO tasks(case_id, id, plan_version, data, status, created_at, updated_at)
-                   VALUES (?,?,?,?, 'pending', ?, ?)
-                   ON CONFLICT(case_id, id) DO UPDATE SET
-                     plan_version=excluded.plan_version, data=excluded.data,
-                     status='pending', result=NULL, error=NULL, rounds=0, updated_at=excluded.updated_at""",
-                (case_id, task.id, plan_version, task.model_dump_json(), now, now),
-            )
-
-    def list_tasks(self, case_id: str, status: str | None = None) -> list[dict[str, Any]]:
-        sql = "SELECT * FROM tasks WHERE case_id=?"
-        params: tuple = (case_id,)
-        if status:
-            sql += " AND status=?"
-            params += (status,)
-        rows = self.db.query(sql + " ORDER BY created_at, id", params)
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["task"] = ResearchTask.model_validate_json(r["data"])
-            d["result"] = SubReport.model_validate_json(r["result"]) if r["result"] else None
-            out.append(d)
-        return out
-
-    def update_task(
-        self,
-        case_id: str,
-        task_id: str,
-        *,
-        status: str,
-        result: SubReport | None = None,
-        rounds: int | None = None,
-        error: str | None = None,
-    ) -> None:
         self.db.execute(
-            """UPDATE tasks SET status=?, result=COALESCE(?, result), rounds=COALESCE(?, rounds),
-               error=?, updated_at=? WHERE case_id=? AND id=?""",
-            (
-                status,
-                result.model_dump_json() if result else None,
-                rounds,
-                error,
-                utcnow(),
-                case_id,
-                task_id,
-            ),
+            "INSERT INTO tasks(case_id, id, data, status, created_at, updated_at) VALUES (?,?,?, 'pending', ?, ?)",
+            (case_id, task.id, task.model_dump_json(), now, now),
+        )
+
+    def get_task(self, case_id: str, task_id: str) -> dict[str, Any] | None:
+        row = self.db.query_one("SELECT * FROM tasks WHERE case_id=? AND id=?", (case_id, task_id))
+        return self._task(row) if row else None
+
+    def list_tasks(self, case_id: str, status: str | Iterable[str] | None = None) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM tasks WHERE case_id=?", [case_id]
+        if status:
+            statuses = [status] if isinstance(status, str) else list(status)
+            sql += f" AND status IN ({','.join('?' * len(statuses))})"
+            params.extend(statuses)
+        rows = self.db.query(sql + " ORDER BY CAST(SUBSTR(id,2) AS INTEGER)", tuple(params))
+        return [self._task(r) for r in rows]
+
+    @staticmethod
+    def _task(r: Any) -> dict[str, Any]:
+        d = dict(r)
+        d["task"] = ResearchTask.model_validate_json(r["data"])
+        d["result"] = ResearchReport.model_validate_json(r["result"]) if r["result"] else None
+        d["refs"] = json.loads(r["refs"] or "[]")
+        return d
+
+    def update_task(self, case_id: str, task_id: str, *, status: str, result: ResearchReport | None = None,
+                    refs: list[int] | None = None, error: str | None = None) -> None:
+        self.db.execute(
+            """UPDATE tasks SET status=?, result=COALESCE(?, result), refs=COALESCE(?, refs), error=?, updated_at=?
+               WHERE case_id=? AND id=?""",
+            (status, result.model_dump_json() if result else None, json.dumps(refs) if refs is not None else None,
+             error, utcnow(), case_id, task_id),
         )
 
     # ---------------------------------------------------------------- sources
     def insert_source(self, rec: SourceRecord) -> None:
         self.db.execute(
             """INSERT INTO sources(case_id, id, url, final_url, title, site, published, fetched_at,
-               method, content_hash, tier, path, chars, added_by)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               method, content_hash, tier, path, chars, author, pages, links, added_by)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 rec.case_id, rec.id, rec.url, rec.final_url, rec.title, rec.site, rec.published,
                 rec.fetched_at, rec.method, rec.content_hash, rec.tier, rec.path, rec.chars,
-                rec.added_by,
+                rec.author, rec.pages, rec.links, rec.added_by,
             ),
         )
 
@@ -257,104 +213,68 @@ class CaseStore:
         )
         return [SourceRecord(**dict(r)) for r in rows]
 
-    # --------------------------------------------------------------- evidence
-    def insert_evidence(self, rec: EvidenceRecord) -> None:
+    # -------------------------------------------------------------- references
+    def save_reference(self, rec: ReferenceRecord) -> ReferenceRecord:
+        now = utcnow()
+        rec.created_at = rec.created_at or now
         self.db.execute(
-            """INSERT INTO evidence(case_id, id, source_id, quote, char_start, char_end, note,
-               task_id, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (
-                rec.case_id, rec.id, rec.source_id, rec.quote, rec.char_start, rec.char_end,
-                rec.note, rec.task_id, rec.created_by, utcnow(),
-            ),
+            """INSERT INTO refs(case_id, n, source_id, data, created_at, updated_at) VALUES (?,?,?,?,?,?)
+               ON CONFLICT(case_id, n) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
+            (rec.case_id, rec.n, rec.source_id, rec.model_dump_json(), rec.created_at, now),
         )
+        return rec
 
-    def get_evidence(self, case_id: str, ids: Iterable[str]) -> list[EvidenceRecord]:
-        ids = list(ids)
-        if not ids:
-            return []
-        marks = ",".join("?" * len(ids))
-        rows = self.db.query(
-            f"SELECT * FROM evidence WHERE case_id=? AND id IN ({marks})", (case_id, *ids)
-        )
-        return [EvidenceRecord(**{k: r[k] for k in EvidenceRecord.model_fields if k in r.keys()}) for r in rows]
+    def get_reference(self, case_id: str, n: int) -> ReferenceRecord | None:
+        row = self.db.query_one("SELECT data FROM refs WHERE case_id=? AND n=?", (case_id, int(n)))
+        return ReferenceRecord.model_validate_json(row["data"]) if row else None
 
-    def list_evidence(self, case_id: str, task_id: str | None = None) -> list[EvidenceRecord]:
-        sql, params = "SELECT * FROM evidence WHERE case_id=?", (case_id,)
-        if task_id:
-            sql, params = sql + " AND task_id=?", (case_id, task_id)
-        rows = self.db.query(sql, params)
-        return [EvidenceRecord(**{k: r[k] for k in EvidenceRecord.model_fields if k in r.keys()}) for r in rows]
+    def reference_for_source(self, case_id: str, source_id: str) -> ReferenceRecord | None:
+        row = self.db.query_one("SELECT data FROM refs WHERE case_id=? AND source_id=?", (case_id, source_id))
+        return ReferenceRecord.model_validate_json(row["data"]) if row else None
 
-    # --------------------------------------------------------------- findings
-    def insert_finding(self, rec: FindingRecord) -> None:
+    def list_references(self, case_id: str, numbers: Iterable[int] | None = None) -> list[ReferenceRecord]:
+        sql, params = "SELECT data FROM refs WHERE case_id=?", [case_id]
+        if numbers is not None:
+            numbers = [int(n) for n in numbers]
+            if not numbers:
+                return []
+            sql += f" AND n IN ({','.join('?' * len(numbers))})"
+            params.extend(numbers)
+        rows = self.db.query(sql + " ORDER BY n", tuple(params))
+        return [ReferenceRecord.model_validate_json(r["data"]) for r in rows]
+
+    def reference_numbers(self, case_id: str) -> set[int]:
+        return {int(r["n"]) for r in self.db.query("SELECT n FROM refs WHERE case_id=?", (case_id,))}
+
+    # ------------------------------------------------------------------ board
+    def new_board_id(self, case_id: str, kind: str) -> str:
+        return self.next_id(case_id, BOARD_KINDS[kind][0])
+
+    def save_item(self, case_id: str, kind: str, rec: BaseModel) -> BaseModel:
         now = utcnow()
         self.db.execute(
-            """INSERT INTO findings(case_id, id, task_id, statement, kind, significance, risk_flag,
-               confidence, evidence_ids, status, verifier_note, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                rec.case_id, rec.id, rec.task_id, rec.statement, rec.kind, rec.significance,
-                int(rec.risk_flag), rec.confidence, json.dumps(rec.evidence_ids), rec.status,
-                rec.verifier_note, now, now,
-            ),
+            """INSERT INTO board(case_id, kind, id, data, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(case_id, id) DO UPDATE SET data=excluded.data, status=excluded.status,
+               updated_at=excluded.updated_at""",
+            (case_id, kind, rec.id, rec.model_dump_json(), getattr(rec, "status", ""), now, now),
         )
+        return rec
 
-    def update_finding(self, case_id: str, finding_id: str, **fields: Any) -> None:
-        if not fields:
-            return
-        if "evidence_ids" in fields:
-            fields["evidence_ids"] = json.dumps(fields["evidence_ids"])
-        if "risk_flag" in fields:
-            fields["risk_flag"] = int(fields["risk_flag"])
-        cols = ", ".join(f"{k}=?" for k in fields)
-        self.db.execute(
-            f"UPDATE findings SET {cols}, updated_at=? WHERE case_id=? AND id=?",
-            (*fields.values(), utcnow(), case_id, finding_id),
-        )
+    def get_item(self, case_id: str, item_id: str) -> BaseModel | None:
+        row = self.db.query_one("SELECT kind, data FROM board WHERE case_id=? AND id=?", (case_id, item_id))
+        if not row:
+            return None
+        return BOARD_KINDS[row["kind"]][1].model_validate_json(row["data"])
 
-    def list_findings(
-        self, case_id: str, task_id: str | None = None, statuses: Iterable[str] | None = None
-    ) -> list[FindingRecord]:
-        sql, params = "SELECT * FROM findings WHERE case_id=?", [case_id]
-        if task_id:
-            sql += " AND task_id=?"
-            params.append(task_id)
+    def list_items(self, case_id: str, kind: str, statuses: Iterable[str] | None = None) -> list[Any]:
+        sql, params = "SELECT data FROM board WHERE case_id=? AND kind=?", [case_id, kind]
         if statuses:
             statuses = list(statuses)
             sql += f" AND status IN ({','.join('?' * len(statuses))})"
             params.extend(statuses)
         rows = self.db.query(sql + " ORDER BY CAST(SUBSTR(id,2) AS INTEGER)", tuple(params))
-        return [self._finding(r) for r in rows]
-
-    def delete_findings_for_task(self, case_id: str, task_id: str) -> None:
-        self.db.execute("DELETE FROM findings WHERE case_id=? AND task_id=?", (case_id, task_id))
-
-    @staticmethod
-    def _finding(r: Any) -> FindingRecord:
-        d = dict(r)
-        d["evidence_ids"] = json.loads(d["evidence_ids"])
-        d["risk_flag"] = bool(d["risk_flag"])
-        return FindingRecord(**{k: d[k] for k in FindingRecord.model_fields})
-
-    # ------------------------------------------------------------- datapoints
-    def insert_datapoint(self, rec: DatapointRecord) -> None:
-        self.db.execute(
-            """INSERT INTO datapoints(case_id, id, metric, value, unit, period, entity, evidence_id, note,
-               task_id, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (rec.case_id, rec.id, rec.metric, rec.value, rec.unit, rec.period, rec.entity,
-             rec.evidence_id, rec.note, rec.task_id, rec.created_by, utcnow()),
-        )
-
-    def list_datapoints(self, case_id: str, ids: Iterable[str] | None = None) -> list[DatapointRecord]:
-        sql, params = "SELECT * FROM datapoints WHERE case_id=?", [case_id]
-        if ids is not None:
-            ids = list(ids)
-            if not ids:
-                return []
-            sql += f" AND id IN ({','.join('?' * len(ids))})"
-            params.extend(ids)
-        rows = self.db.query(sql + " ORDER BY CAST(SUBSTR(id,2) AS INTEGER)", tuple(params))
-        return [DatapointRecord(**{k: r[k] for k in DatapointRecord.model_fields if k in r.keys()}) for r in rows]
+        model = BOARD_KINDS[kind][1]
+        return [model.model_validate_json(r["data"]) for r in rows]
 
     # ---------------------------------------------------------------- figures
     def save_figure(self, rec: FigureRecord) -> None:
@@ -501,11 +421,12 @@ class CaseStore:
 
     # ------------------------------------------------------------------ cases (admin)
     def delete_case(self, case_id: str) -> None:
-        tables = ("briefs", "plans", "tasks", "sources", "evidence", "findings", "datapoints", "figures", "assets",
-                  "reports", "annotations", "chat_threads", "interrupts", "events", "llm_runs")
+        tables = ("scopes", "tasks", "sources", "refs", "board", "figures", "assets", "reports", "annotations",
+                  "chat_threads", "interrupts", "events", "llm_runs")
         with self.db.transaction() as conn:
             for t in tables:
                 conn.execute(f"DELETE FROM {t} WHERE case_id=?", (case_id,))
+            conn.execute("DELETE FROM source_fts WHERE case_id=?", (case_id,))
             conn.execute("DELETE FROM spans WHERE case_id=?", (case_id,))
             conn.execute("DELETE FROM cases WHERE id=?", (case_id,))
 

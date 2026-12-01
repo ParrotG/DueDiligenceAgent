@@ -1,71 +1,91 @@
-"""Stage 5b – Synthesizer: turn verified findings into a decision-oriented report."""
+"""Report writer (synthesizer): turns the investigation board and the references into a
+decision-oriented report with a clear storyline. The illustrator runs as its sub-agent through
+the ``make_figures`` tool; figures are placed again once the final headings exist.
+"""
 
 from __future__ import annotations
 
-import re
+from agents import Agent, RunContextWrapper, function_tool
 
-from agents import Agent
-
+from .. import references as R
 from ..llm import model_settings
-from ..schemas import FinalReport, FindingRecord, ResearchBrief
+from ..report.citations import clean_citations
+from ..schemas import CaseScope, FigureRequest, FinalReport, ReportSection
+from .board import claims_block, questions_block, reviews_block, scope_digest
 from .context import AgentContext
+from .illustrator import place_figures, run_illustration
 from .prompts import SYNTHESIZER, build_instructions
 from .runner import run_agent
-from .worker import brief_digest
+from .tools import find_in_source, read_pdf_pages, read_reference, read_source, search_references
 
-USABLE_STATUSES = ("supported", "partial")
-_CITE = re.compile(r"\[(F\d+)\]")
+
+@function_tool
+async def make_figures(ctx: RunContextWrapper[AgentContext], requests: list[FigureRequest], headings: list[str],
+                       title: str) -> str:
+    """Have the illustrator produce the report's figures (call once, before returning the report).
+
+    Args:
+        requests: 0-5 figure requests (kind, purpose incl. the data to show, section heading, references).
+        headings: The section headings your report will have, in order.
+        title: The report title.
+    """
+    c = ctx.context
+    if c.scratch.get("figures_done"):
+        return "Figures were already produced for this version:\n" + c.scratch["figures_done"]
+    scope: CaseScope | None = c.scratch.get("scope")
+    stub = FinalReport(
+        storyline="", title=title, subject=scope.subject_name if scope else "", overall_risk="insufficient_information",
+        executive_summary="", key_risks=[], timeline=[], information_gaps=[], excluded_notes="",
+        sections=[ReportSection(heading=h.strip(), icon="", body="") for h in headings if h.strip()],
+    )
+    c.emit("stage", f"illustrator: {len(requests)} figure request(s)")
+    result = await run_illustration(c.services, c.case_id, c.report_version, stub, scope, requests=list(requests))
+    figs = result["figures"]
+    lines = [f"- {f.id} [{f.kind}] '{f.title}' → {f.section}: {f.caption}" for f in figs]
+    summary = "\n".join(lines) or "(no figure could be produced; the report is fine without)"
+    c.scratch["figures_done"] = summary
+    return f"{len(figs)} figure(s) selected; they are placed automatically:\n{summary}"
+
+
+SYNTH_TOOLS = [search_references, read_reference, read_source, find_in_source, read_pdf_pages, make_figures]
 
 
 def build_synthesizer_agent(settings, language: str = "English") -> Agent[AgentContext]:
     from ..report.icons import SUGGESTED
 
     return Agent[AgentContext](
-        name="report_editor",
+        name="report_writer",
         instructions=build_instructions(SYNTHESIZER, language=language, icons=", ".join(SUGGESTED)),
         model=settings.llm.model_for("synthesizer"),
         model_settings=model_settings(settings, "synthesizer"),
+        tools=list(SYNTH_TOOLS),
         output_type=FinalReport,
     )
 
 
-def _synth_input(services, case_id: str, brief: ResearchBrief, findings: list[FindingRecord],
-                 instructions: str, previous: FinalReport | None) -> str:
+def synth_input(services, case_id: str, scope: CaseScope | None, instructions: str,
+                previous: FinalReport | None) -> str:
     store = services.store
-    sources = {s.id: s for s in store.list_sources(case_id)}
-    parts = [
-        "## Subject profile\n" + brief_digest(brief),
-        "## Focus areas\n" + (", ".join(brief.focus_areas) or "-"),
-    ]
-    task_lines = []
-    for t in store.list_tasks(case_id):
-        r = t["result"]
-        if r is None:
-            task_lines.append(f"- {t['id']} {t['task'].title}: status {t['status']} (no result)")
-            continue
-        task_lines.append(
-            f"- {t['id']} {t['task'].title}: {r.answer_summary} (coverage {r.coverage_score}/10)"
-            + (f" Gaps: {'; '.join(r.gaps)}" if r.gaps else "")
-        )
-    parts.append("## Research task summaries\n" + "\n".join(task_lines))
-    f_lines = []
-    for f in findings:
-        srcs = []
-        for ev in store.get_evidence(case_id, f.evidence_ids):
-            s = sources.get(ev.source_id)
-            if s:
-                srcs.append(f"{s.id} {s.tier} {s.site} {(s.published or '')[:10]}".strip())
-        flags = [f.status, f"{f.confidence} confidence", f.kind, f"significance {f.significance}"]
-        if f.risk_flag:
-            flags.append("RISK")
-        f_lines.append(f"{f.id} ({', '.join(flags)}; task {f.task_id}): {f.statement}\n    sources: {'; '.join(dict.fromkeys(srcs))}"
-                       + (f"\n    verifier: {f.verifier_note}" if f.verifier_note else ""))
-    parts.append("## Verified findings (cite these ids only)\n" + ("\n".join(f_lines) or "(none)"))
-    dps = store.list_datapoints(case_id)
-    if dps:
-        parts.append("## Quantitative datapoints (verified; for figure_plan data_refs)\n" + "\n".join(
-            f"{d.id}: {d.metric}{' (' + d.entity + ')' if d.entity else ''} {d.period} = {d.value:g} {d.unit} "
-            f"[evidence {d.evidence_id}]" for d in dps[:80]))
+    parts = []
+    if scope is not None:
+        parts.append("## Subject and purpose\n" + scope_digest(scope))
+    parts.append("## Agreed questions and answers\n" + questions_block(store.list_items(case_id, "question"),
+                                                                      answer_chars=1500))
+    claims = store.list_items(case_id, "claim")
+    live = [c for c in claims if c.status != "refuted"]
+    parts.append("## Claims (conclusions, tested hypotheses, observations)\n" + claims_block(live, reasoning_chars=900))
+    refuted = [c for c in claims if c.status == "refuted"]
+    if refuted:
+        parts.append("## Refuted hypotheses (do not present them as findings; mention only if the reader would "
+                     "otherwise assume them)\n" + claims_block(refuted, reasoning_chars=300))
+    caveats = store.list_items(case_id, "review", statuses=["open"])
+    if caveats:
+        parts.append("## Reviewer caveats still open (state them as limitations where material)\n"
+                     + reviews_block(caveats))
+    refs = store.list_references(case_id)
+    kw = dict(excerpt_chars=320, max_excerpts=3, assessment_chars=260) if len(refs) <= 60 else \
+        dict(excerpt_chars=200, max_excerpts=1, assessment_chars=160)
+    parts.append(f"## References (cite as [n]; {len(refs)} in total)\n" + R.digest(services, case_id, **kw))
     if previous is not None:
         parts.append("## Previous report version\n" + previous.model_dump_json(indent=1))
     if instructions:
@@ -74,66 +94,30 @@ def _synth_input(services, case_id: str, brief: ResearchBrief, findings: list[Fi
     return "\n\n".join(parts)
 
 
-def clean_citations(report: FinalReport, allowed: set[str]) -> int:
-    """Remove citations of unknown finding ids. Returns the number removed."""
-    removed = 0
-
-    def fix(text: str) -> str:
-        nonlocal removed
-
-        def repl(m: re.Match) -> str:
-            nonlocal removed
-            if m.group(1) in allowed:
-                return m.group(0)
-            removed += 1
-            return ""
-
-        return _CITE.sub(repl, text)
-
-    report.executive_summary = fix(report.executive_summary)
-    for s in report.sections:
-        s.body = fix(s.body)
-    for k in report.key_risks:
-        k.description = fix(k.description)
-        k.finding_ids = [f for f in k.finding_ids if f in allowed]
-    for t in report.timeline:
-        t.finding_ids = [f for f in t.finding_ids if f in allowed]
-    return removed
-
-
-async def run_synthesis(
-    services,
-    case_id: str,
-    brief: ResearchBrief,
-    *,
-    instructions: str = "",
-    previous: FinalReport | None = None,
-    language: str = "English",
-) -> FinalReport:
-    findings = services.store.list_findings(case_id, statuses=USABLE_STATUSES)
+async def run_synthesis(services, case_id: str, version: int, *, instructions: str = "",
+                        previous: FinalReport | None = None, language: str = "English") -> FinalReport:
+    """Write report ``version`` (figures are created for that version through make_figures)."""
+    store = services.store
+    scope_row = store.latest_scope(case_id)
+    scope = scope_row[1] if scope_row else None
     ctx = AgentContext.for_role(services, case_id, role="synthesizer", stage="synthesizing")
+    ctx.report_version = version
+    ctx.scratch["scope"] = scope
+    store.delete_figures(case_id, version)
     agent = build_synthesizer_agent(services.settings, language)
     report: FinalReport = await run_agent(
-        ctx, agent, _synth_input(services, case_id, brief, findings, instructions, previous),
+        ctx, agent, synth_input(services, case_id, scope, instructions, previous),
         max_turns=services.settings.workflow.synthesizer_max_turns,
     )
-    removed = clean_citations(report, {f.id for f in findings})
+    removed = clean_citations(report, store.reference_numbers(case_id))
     from ..report.icons import resolve
 
     for s in report.sections:
         s.icon = resolve(s.icon, s.heading)
     if removed:
-        ctx.emit("warning", f"removed {removed} citation(s) to unknown or unverified findings")
+        ctx.emit("warning", f"removed {removed} citation(s) to unknown reference numbers")
+    if store.list_figures(case_id, report_version=version, statuses=["selected"]):
+        place_figures(services, case_id, version, report)
+    else:  # the writer made no figures: standard figures with default placement
+        await run_illustration(services, case_id, version, report, scope)
     return report
-
-
-def cited_ids(report: FinalReport) -> list[str]:
-    texts = [report.executive_summary, *(s.body for s in report.sections), *(k.description for k in report.key_risks)]
-    ids: list[str] = []
-    for t in texts:
-        ids.extend(_CITE.findall(t))
-    for k in report.key_risks:
-        ids.extend(k.finding_ids)
-    for t in report.timeline:
-        ids.extend(t.finding_ids)
-    return list(dict.fromkeys(ids))

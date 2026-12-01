@@ -46,12 +46,10 @@ PROJECT_ROOT = find_project_root()
 class RoleModels(BaseModel):
     """Per-agent-role model overrides. Empty string falls back to ``LLMSettings.model``."""
 
-    intake: str = ""
-    brief: str = ""
-    planner: str = ""
+    clarify: str = ""
+    supervisor: str = ""
     researcher: str = ""
-    critic: str = ""
-    verifier: str = ""
+    reviewer: str = ""
     synthesizer: str = ""
     editor: str = ""
     illustrator: str = ""
@@ -64,12 +62,10 @@ ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh
 class RoleReasoningEffort(BaseModel):
     """Per-role reasoning-effort overrides. Empty string falls back to ``LLMSettings.reasoning_effort``."""
 
-    intake: ReasoningEffort = ""
-    brief: ReasoningEffort = ""
-    planner: ReasoningEffort = ""
+    clarify: ReasoningEffort = ""
+    supervisor: ReasoningEffort = ""
     researcher: ReasoningEffort = ""
-    critic: ReasoningEffort = ""
-    verifier: ReasoningEffort = ""
+    reviewer: ReasoningEffort = ""
     synthesizer: ReasoningEffort = ""
     editor: ReasoningEffort = ""
     illustrator: ReasoningEffort = ""
@@ -144,6 +140,12 @@ class FetchSettings(BaseModel):
     timeout_s: float = 20
     max_bytes: int = 8_000_000
     max_chars: int = 60_000
+    # PDFs: larger downloads, page-marked layout text from docling (native, model-free pipeline).
+    pdf_engine: Literal["docling", "pypdf"] = "docling"
+    max_pdf_bytes: int = 40_000_000
+    max_pdf_pages: int = 400
+    max_pdf_chars: int = 1_500_000
+    max_links: int = 400                # hyperlinks kept per archived page
     min_text_chars: int = 400
     playwright_enabled: bool = True
     playwright_timeout_s: float = 30
@@ -162,27 +164,31 @@ class StorageSettings(BaseModel):
 
 class WorkflowSettings(BaseModel):
     report_language: str = "English"
-    confirm_brief: bool = True
-    approve_plan: bool = True
+    # Human checkpoints (the CLI `--auto` flag bypasses them).
+    confirm_scope: bool = True
     review_report: bool = True
-    brief_max_turns: int = 16
-    planner_max_turns: int = 6
-    max_tasks: int = 6
-    max_parallel_workers: int = 3
-    worker_max_rounds: int = 2
-    researcher_max_turns: int = 24
-    critic_max_turns: int = 4
-    salvage_turns: int = 8
-    verifier_max_turns: int = 12
-    synthesizer_max_turns: int = 6
+    clarify_max_turns: int = 16
+    # Investigation: the supervisor plans against a reference token budget and asks the user
+    # before going beyond it. 0 = no reference budget.
+    token_budget: int = 8_000_000
+    budget_warning: float = 0.8
+    max_parallel_research: int = 3
+    max_research_tasks: int = 16        # reference for the supervisor, not a hard limit
+    supervisor_max_turns: int = 16      # tool calls within one supervisor round
+    supervisor_max_rounds: int = 30
+    review_every_tasks: int = 3         # reviewer runs after this many completed tasks (0 = on request only)
+    max_finish_reviews: int = 2         # reviewer objections a finish request can meet before it goes through
+    researcher_max_turns: int = 30
+    reviewer_max_turns: int = 16
+    salvage_turns: int = 6
+    synthesizer_max_turns: int = 14
     light_revisions: bool = True
     illustrator_max_turns: int = 24
-    dimensions: list[str] = Field(default_factory=list)
     search_budget: dict[str, int] = Field(
-        default_factory=lambda: {"brief": 8, "researcher": 10, "verifier": 6, "qa": 3}
+        default_factory=lambda: {"clarify": 8, "researcher": 14, "reviewer": 6, "copilot": 3}
     )
     fetch_budget: dict[str, int] = Field(
-        default_factory=lambda: {"brief": 6, "researcher": 8, "verifier": 5, "qa": 3}
+        default_factory=lambda: {"clarify": 6, "researcher": 14, "reviewer": 6, "copilot": 3}
     )
 
 
@@ -202,7 +208,6 @@ class ReportSettings(BaseModel):
     formats: list[Literal["md", "html", "pdf"]] = Field(default_factory=lambda: ["md", "html", "pdf"])
     illustrate: bool = True             # run the illustrator agent (else standard figures only)
     max_figures: int = 8
-    max_metric_charts: int = 3
     max_custom_charts: int = 3          # charts drawn by the illustrator in the sandbox
     evidence_screenshots: int = 2       # max highlighted screenshots of evidence pages
     reference_images: int = 1           # max external reference images (Wikimedia Commons)

@@ -58,7 +58,7 @@ export function FiguresView({ caseId }: { caseId: string }) {
                 {f.caption && <div className="text-ink-2">{f.caption}</div>}
                 {f.review && <div className="line-clamp-4 rounded bg-canvas px-2 py-1 text-[12px] text-ink-2"><b>Review:</b> {f.review}</div>}
                 <div className="flex items-center gap-2 text-[11.5px] text-ink-3">
-                  {[...f.datapoint_ids, ...f.finding_ids].slice(0, 8).join(" ")}
+                  {f.refs.slice(0, 10).map((n) => `[${n}]`).join(" ")}
                   {f.status === "selected" && (
                     <Button size="sm" variant="ghost" className="ml-auto" onClick={() => { setFocus({ type: "figure", id: f.id }); setTab("report"); }}>
                       <MessageSquarePlus className="size-3.5" /> Annotate in report

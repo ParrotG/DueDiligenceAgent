@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 class AgentContext:
     services: "Services"
     case_id: str
-    role: str                    # intake | brief | planner | researcher | critic | verifier | synthesizer | qa
+    role: str                    # clarify | supervisor | researcher | reviewer | synthesizer | editor | illustrator | copilot
     stage: str
     task_id: str | None = None
     max_searches: int = 8
@@ -22,7 +22,7 @@ class AgentContext:
     fetches: int = 0
     queries: list[str] = field(default_factory=list)
     fetched_sources: list[str] = field(default_factory=list)
-    evidence_ids: list[str] = field(default_factory=list)
+    refs: list[int] = field(default_factory=list)        # reference numbers recorded / extended in this run
     # True during the post-max_turns salvage phase: web search/fetch are disabled.
     finalizing: bool = False
     # Live AgentSandbox for this run (illustrator custom charts), if any.

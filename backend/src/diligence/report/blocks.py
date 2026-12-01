@@ -20,7 +20,7 @@ from ..schemas import BlockEdit, FigureRecord, FinalReport, KeyRisk, TimelineEnt
 
 LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _HEADING = re.compile(r"^#{2,4}\s+(.*)")
-SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "unverified": 3}
 _BLOCK = re.compile(r"^(?:(cover)\.title|(exec)\.p(\d+)|s(\d+)\.p(\d+)|(risk|tl|gap)\.(\d+)|fig\.(G\d+))$")
 
 
@@ -101,12 +101,12 @@ def report_listing(report: FinalReport, figures: list[FigureRecord] | None = Non
     for idx_no, i in enumerate(risk_order(report), 1):
         k = report.key_risks[i]
         rows.append((f"risk.{idx_no}", f"{k.title} | severity {k.severity} | {k.description} | "
-                                        f"evidence: {', '.join(k.finding_ids) or '-'}"))
+                                        f"refs: {''.join(f'[{n}]' for n in k.refs) or '-'}"))
     for si, s in enumerate(report.sections, 1):
         rows.append((f"s{si}", f"## {s.heading}"))
         rows += [(f"s{si}.p{u.n}", u.text) for u in markdown_units(s.body)]
     for n, t in enumerate(report.timeline, 1):
-        rows.append((f"tl.{n}", f"{t.date} | {t.event} | evidence: {', '.join(t.finding_ids) or '-'}"))
+        rows.append((f"tl.{n}", f"{t.date} | {t.event} | refs: {''.join(f'[{x}]' for x in t.refs) or '-'}"))
     rows += [(f"gap.{n}", g) for n, g in enumerate(report.information_gaps, 1)]
     for f in figures or []:
         rows.append((f"fig.{f.id}", f"[{f.kind}, in '{f.section}'] {f.title}: {f.caption}"))
@@ -167,16 +167,15 @@ def _edit_markdown(text: str, edits: list[tuple[int, BlockEdit]], problems: list
 
 
 def apply_edits(report: FinalReport, edits: list[BlockEdit], figures: list[FigureRecord] | None = None,
-                allowed_findings: set[str] | None = None) -> EditResult:
+                allowed_refs: set[int] | None = None) -> EditResult:
     """Apply block edits to a copy of ``report``. Blocks without an edit stay byte-identical."""
     rep = report.model_copy(deep=True)
     res = EditResult(rep)
     fig_ids = {f.id for f in figures or []}
-    allowed = allowed_findings
+    allowed = allowed_refs
 
-    def ids(values: list[str]) -> list[str]:
-        out = [v.strip() for v in values if v.strip()]
-        return [v for v in dict.fromkeys(out) if allowed is None or v in allowed]
+    def ids(values: list[int]) -> list[int]:
+        return [int(v) for v in dict.fromkeys(values) if allowed is None or int(v) in allowed]
 
     md: dict[str, list[tuple[int, BlockEdit]]] = {}
     items: dict[str, dict[int, list[BlockEdit]]] = {"risk": {}, "tl": {}, "gap": {}}
@@ -236,13 +235,13 @@ def apply_edits(report: FinalReport, edits: list[BlockEdit], figures: list[Figur
                 k.title = " ".join(e.title.split()) or k.title
                 k.severity = e.severity or k.severity
                 k.description = e.text.strip() or k.description
-                k.finding_ids = ids(e.finding_ids) or k.finding_ids
+                k.refs = ids(e.refs) or k.refs
             else:
                 if not (e.title.strip() and e.text.strip()):
                     res.problems.append(f"{e.block}: a new risk needs a title and a description")
                     continue
                 new.append(KeyRisk(title=" ".join(e.title.split()), severity=e.severity or "medium",
-                                   description=e.text.strip(), finding_ids=ids(e.finding_ids)))
+                                   description=e.text.strip(), refs=ids(e.refs)))
             res.applied.append(e)
         risks += ([k] if keep else []) + new
     res.problems += [f"{e.block}: no such risk" for n, g in items["risk"].items() if not 1 <= n <= len(order)
@@ -258,12 +257,12 @@ def apply_edits(report: FinalReport, edits: list[BlockEdit], figures: list[Figur
             elif e.op == "replace":
                 t.event = e.text.strip() or t.event
                 t.date = e.date.strip() or t.date
-                t.finding_ids = ids(e.finding_ids) or t.finding_ids
+                t.refs = ids(e.refs) or t.refs
             else:
                 if not e.text.strip():
                     res.problems.append(f"{e.block}: a new timeline entry needs text")
                     continue
-                new.append(TimelineEntry(date=e.date.strip(), event=e.text.strip(), finding_ids=ids(e.finding_ids)))
+                new.append(TimelineEntry(date=e.date.strip(), event=e.text.strip(), refs=ids(e.refs)))
             res.applied.append(e)
         timeline += ([t] if keep else []) + new
     res.problems += [f"{e.block}: no such timeline entry" for n, g in items["tl"].items()

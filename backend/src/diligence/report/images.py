@@ -181,18 +181,28 @@ def quote_snippets(quote: str) -> list[str]:
     return [s for s in dict.fromkeys(snippets) if len(s) >= 12]
 
 
-async def capture_evidence_screenshot(services, case_id: str, evidence_id: str) -> tuple[AssetRecord, bool]:
-    """Screenshot the source page of an evidence record with the quote highlighted."""
+def _excerpt(services, case_id: str, ref_n: int, excerpt: int):
     store = services.store
-    ev = next(iter(store.get_evidence(case_id, [evidence_id])), None)
-    if ev is None:
-        raise ImageError(f"unknown evidence id {evidence_id}")
-    src = store.get_source(case_id, ev.source_id)
+    ref = store.get_reference(case_id, int(ref_n))
+    if ref is None:
+        raise ImageError(f"unknown reference [{ref_n}]")
+    quotes = [e for e in ref.excerpts if e.kind == "quote"]
+    if not quotes:
+        raise ImageError(f"reference [{ref_n}] has no verbatim quote")
+    ex = quotes[min(max(excerpt, 1), len(quotes)) - 1]
+    src = store.get_source(case_id, ref.source_id)
     if src is None:
-        raise ImageError(f"source {ev.source_id} not found")
+        raise ImageError(f"source {ref.source_id} not found")
+    return ref, ex, src
+
+
+async def capture_evidence_screenshot(services, case_id: str, ref_n: int, excerpt: int = 1) -> tuple[AssetRecord, bool]:
+    """Screenshot the source page of a reference with the quoted passage highlighted."""
+    store = services.store
+    ref, ex, src = _excerpt(services, case_id, ref_n, excerpt)
     if src.method == "pdf" or src.final_url.lower().endswith(".pdf"):
-        raise ImageError(f"{ev.source_id} is a PDF; screenshots are only taken of web pages")
-    png, found = await services.fetcher.screenshot(src.final_url, highlight=quote_snippets(ev.quote))
+        raise ImageError(f"[{ref_n}] is a PDF; screenshots are only taken of web pages")
+    png, found = await services.fetcher.screenshot(src.final_url, highlight=quote_snippets(ex.text))
     today = date.today().isoformat()
     rec = store_asset(
         services, case_id, png, kind="screenshot", url=src.final_url, page_url=src.final_url,
@@ -204,27 +214,22 @@ async def capture_evidence_screenshot(services, case_id: str, evidence_id: str) 
     return rec, found
 
 
-def evidence_excerpt_png(services, case_id: str, evidence_id: str, context_chars: int = 260) -> tuple[bytes, str]:
-    """Render an evidence card from the archived source text. Returns (png, source_id)."""
+def evidence_excerpt_png(services, case_id: str, ref_n: int, excerpt: int = 1, context_chars: int = 260) -> tuple[bytes, str]:
+    """Render an excerpt card of a reference from the archived source text. Returns (png, source_id)."""
     from . import charts
 
-    store = services.store
-    ev = next(iter(store.get_evidence(case_id, [evidence_id])), None)
-    if ev is None:
-        raise ImageError(f"unknown evidence id {evidence_id}")
-    src = store.get_source(case_id, ev.source_id)
-    if src is None:
-        raise ImageError(f"source {ev.source_id} not found")
+    ref, ex, src = _excerpt(services, case_id, ref_n, excerpt)
     text = services.library.text(case_id, src.id)
-    start = ev.char_start if ev.char_start is not None else max(0, text.find(ev.quote))
-    end = ev.char_end if ev.char_end is not None else start + len(ev.quote)
+    start = ex.start if ex.start is not None else max(0, text.find(ex.text))
+    end = ex.end if ex.end is not None else start + len(ex.text)
     before = text[max(0, start - context_chars):start]
     after = text[end:end + context_chars]
     if " " in before:
         before = before.split(" ", 1)[1] if start - context_chars > 0 else before
+    label = f"Reference [{ref.n}]" + (f", page {ex.page}" if ex.page else "")
     r = charts.evidence_card(
         site=src.site, title=src.title or src.final_url, url=src.final_url, tier=src.tier,
-        accessed=src.fetched_at[:10], before=before, quote=ev.quote, after=after,
-        source_id=src.id, evidence_id=ev.id, dpi=services.settings.report.figure_dpi,
+        accessed=src.fetched_at[:10], before=before, quote=ex.text, after=after,
+        source_id=src.id, label=label, dpi=services.settings.report.figure_dpi,
     )
     return r.png, src.id

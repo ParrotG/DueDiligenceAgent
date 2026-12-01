@@ -22,7 +22,7 @@ from ..config import OVERRIDES_FILE, Settings
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-ROLES = ("intake", "brief", "planner", "researcher", "critic", "verifier", "synthesizer", "editor", "illustrator", "copilot")
+ROLES = ("clarify", "supervisor", "researcher", "reviewer", "synthesizer", "editor", "illustrator", "copilot")
 
 # group -> [(path, label, help)]
 FIELDS: dict[str, list[tuple[str, str, str]]] = {
@@ -44,14 +44,17 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("llm.vision.max_image_px", "Max image size (px)", "Longest side sent to the model."),
     ],
     "Workflow": [
-        ("workflow.confirm_brief", "Confirm brief", "Stop for a human after the research brief."),
-        ("workflow.approve_plan", "Approve plan", "Stop for a human after the research plan."),
+        ("workflow.confirm_scope", "Confirm scope", "Stop for a human to agree on the subject and the questions."),
         ("workflow.review_report", "Review report", "Stop for a human after the report."),
-        ("workflow.max_tasks", "Max research tasks", ""),
-        ("workflow.max_parallel_workers", "Parallel researchers", ""),
-        ("workflow.worker_max_rounds", "Researcher ⇄ critic rounds", ""),
-        ("workflow.researcher_max_turns", "Researcher max turns", ""),
-        ("workflow.verifier_max_turns", "Verifier max turns", ""),
+        ("workflow.token_budget", "Reference token budget", "Per case; the supervisor plans with it and asks before "
+                                                             "going beyond it (0 = none)."),
+        ("workflow.max_parallel_research", "Parallel research agents", ""),
+        ("workflow.max_research_tasks", "Research tasks (reference)", "Guide for the supervisor, not a hard limit."),
+        ("workflow.supervisor_max_rounds", "Supervisor max rounds", ""),
+        ("workflow.review_every_tasks", "Review every N tasks", "Reviewer checks in after this many finished tasks "
+                                                                "(0 = on request only)."),
+        ("workflow.researcher_max_turns", "Research agent max turns", ""),
+        ("workflow.reviewer_max_turns", "Reviewer max turns", ""),
         ("workflow.illustrator_max_turns", "Illustrator max turns", ""),
         ("workflow.light_revisions", "Light revisions", "The editor applies local report fixes itself; "
                                                        "only report-wide changes trigger a full rewrite."),
@@ -61,6 +64,7 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("search.region", "Search region", ""),
         ("search.max_results", "Results per search", ""),
         ("fetch.playwright_enabled", "Render JS pages", "Use Playwright for pages that need JavaScript."),
+        ("fetch.pdf_engine", "PDF text engine", "docling (page-marked layout text) or pypdf."),
         ("fetch.concurrency", "Fetch concurrency", ""),
     ],
     "Report": [
@@ -69,7 +73,6 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("report.organisation", "Organisation", "Shown on the cover and header."),
         ("report.illustrate", "Illustrator agent", "Off = standard figures only."),
         ("report.max_figures", "Max figures", ""),
-        ("report.max_metric_charts", "Max metric charts", ""),
         ("report.max_custom_charts", "Max sandbox charts", ""),
         ("report.evidence_screenshots", "Evidence screenshots", ""),
         ("report.reference_images", "Reference images", "Openly licensed Wikimedia Commons images."),

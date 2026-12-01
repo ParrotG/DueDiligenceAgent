@@ -120,8 +120,8 @@ export function reduce(c: LiveCase, ev: AnyEvent): LiveCase {
 }
 
 /** Query keys that change while a case runs (invalidated in batches). */
-const LIVE_KEYS = ["cases", "case", "tasks", "findings", "evidence", "sources", "datapoints", "figures", "reports",
-                   "brief", "plan", "interrupt", "usage", "annotations"];
+const LIVE_KEYS = ["cases", "case", "tasks", "board", "references", "reference", "sources", "figures", "reports",
+                   "scope", "interrupt", "usage", "annotations"];
 
 class Connection {
   attached = false;

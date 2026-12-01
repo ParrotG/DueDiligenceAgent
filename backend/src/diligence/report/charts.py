@@ -398,7 +398,7 @@ def structure(nodes: list[dict], edges: list[dict], *, title: str = "Ownership a
         g.edge(str(e["from"]), str(e["to"]), label=" " + elabel + " ",
                style="solid" if verified else "dashed")
     if unverified:
-        g.attr(label=f"{title}\nSolid line: supported by cited findings · dashed line: not independently verified",
+        g.attr(label=f"{title}\nSolid line: supported by cited references · dashed line: not independently verified",
                fontsize="13")
     try:
         data = g.pipe(format="png")
@@ -414,7 +414,7 @@ def structure(nodes: list[dict], edges: list[dict], *, title: str = "Ownership a
 
 # --------------------------------------------------------------------------- evidence card
 def evidence_card(*, site: str, title: str, url: str, tier: str, accessed: str, before: str, quote: str,
-                  after: str, source_id: str, evidence_id: str, dpi: int = 200) -> Rendered:
+                  after: str, source_id: str, label: str, dpi: int = 200) -> Rendered:
     """Excerpt of an archived source with the quoted passage highlighted (verifiable offline)."""
     from matplotlib.patches import FancyBboxPatch
 
@@ -460,6 +460,6 @@ def evidence_card(*, site: str, title: str, url: str, tier: str, accessed: str, 
         for ln in post:
             ax.text(0.3, y, _esc(ln), fontsize=8.3, color="#8a8a8a", va="center")
             y += 0.205
-        ax.text(0.3, height - 0.3, _esc(f"{evidence_id} · archived copy accessed {accessed} · "
+        ax.text(0.3, height - 0.3, _esc(f"{label} · archived copy accessed {accessed} · "
                 + textwrap.shorten(url, 80, placeholder="…")), fontsize=7.5, color=style.INK_2, va="center")
         return _png(fig, dpi)

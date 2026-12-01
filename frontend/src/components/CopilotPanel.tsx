@@ -13,8 +13,8 @@ import { Button, Spinner, Textarea, Tip } from "./ui";
 
 const SUGGESTIONS = [
   "What is the status and what needs my attention?",
-  "Which findings are only partially supported?",
-  "Summarise the key risks with their evidence.",
+  "Which questions are still open, and why?",
+  "Summarise the key risks with their references.",
 ];
 
 function focusContext(f: Focus | null): { description: string; value: string }[] {
@@ -23,7 +23,8 @@ function focusContext(f: Focus | null): { description: string; value: string }[]
     case "block":
       return [{ description: `Report v${f.version} block ${f.id}${f.section ? ` (section "${f.section}")` : ""} the reviewer selected`,
                 value: f.text }];
-    case "finding": return [{ description: "Finding the reviewer is looking at", value: f.id }];
+    case "reference": return [{ description: "Reference the reviewer is looking at", value: `[${f.n}]` }];
+    case "claim": return [{ description: "Board claim the reviewer is looking at", value: f.id }];
     case "source": return [{ description: "Archived source the reviewer is looking at", value: f.id + (f.quote ? ` (quote: "${f.quote.slice(0, 300)}")` : "") }];
     case "figure": return [{ description: "Figure the reviewer selected", value: f.id }];
     case "annotation": return [{ description: "Annotation the reviewer selected", value: f.id }];
@@ -33,6 +34,7 @@ function focusContext(f: Focus | null): { description: string; value: string }[]
 
 function focusLabel(f: Focus): string {
   if (f.type === "block") return `${f.section || "Report"} · ${f.id}`;
+  if (f.type === "reference") return `reference [${f.n}]`;
   return `${f.type} ${f.id}`;
 }
 
@@ -75,7 +77,7 @@ export function CopilotPanel({ caseId }: { caseId: string }) {
     } finally {
       setPending([...agent.pendingInterrupts]);
       setRunning(false);
-      for (const k of ["annotations", "case", "interrupt", "findings"]) qc.invalidateQueries({ queryKey: [k, caseId] });
+      for (const k of ["annotations", "case", "interrupt", "board"]) qc.invalidateQueries({ queryKey: [k, caseId] });
       void connection()?.attach();   // the assistant may have resumed / answered the workflow
     }
   };

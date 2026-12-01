@@ -16,12 +16,17 @@ from agents.usage import Usage
 from diligence import schemas
 from diligence.roles.context import AgentContext
 from diligence.roles.runner import run_agent
-from diligence.roles.tools import BRIEF_TOOLS, RESEARCH_TOOLS
+from diligence.roles.board import SUPERVISOR_BOARD_TOOLS
+from diligence.roles.reviewer import REVIEWER_TOOLS
+from diligence.roles.synthesizer import SYNTH_TOOLS
+from diligence.roles.tools import CLARIFY_TOOLS, RESEARCH_TOOLS
+
+REPORT = {"answer": "nothing", "confidence": "low", "leads": [], "open_issues": [], "queries_tried": []}
 
 
 @pytest.mark.parametrize("model", [
-    schemas.IntakeDecision, schemas.ResearchBrief, schemas.ResearchPlan, schemas.SubReportDraft,
-    schemas.CriticReview, schemas.VerificationBatch, schemas.FinalReport,
+    schemas.ClarifyTurn, schemas.ResearchReport, schemas.SupervisorTurn, schemas.ReviewerTurn,
+    schemas.FinalReport, schemas.ReportEditPlan, schemas.FigureSelection,
 ])
 def test_output_types_are_strict_schema_compatible(model):
     schema = AgentOutputSchema(model, strict_json_schema=True).json_schema()
@@ -29,7 +34,7 @@ def test_output_types_are_strict_schema_compatible(model):
 
 
 def test_tool_schemas_are_strict():
-    for tool in [*BRIEF_TOOLS, *RESEARCH_TOOLS]:
+    for tool in [*CLARIFY_TOOLS, *RESEARCH_TOOLS, *SUPERVISOR_BOARD_TOOLS, *REVIEWER_TOOLS, *SYNTH_TOOLS]:
         assert tool.strict_json_schema and tool.params_json_schema["additionalProperties"] is False
 
 
@@ -42,7 +47,7 @@ class LoopingModel(Model):
     async def get_response(self, **kw) -> ModelResponse:
         self.n += 1
         if kw["model_settings"].tool_choice == "none":
-            out = [assistant_message(json.dumps({"verdicts": []}))]
+            out = [assistant_message(json.dumps(REPORT))]
         else:
             out = [function_call("search_library", {"query": "x", "limit": 2}, call_id=f"c{self.n}")]
         return ModelResponse(output=out, usage=Usage(requests=1, total_tokens=10), response_id=None)
@@ -62,10 +67,10 @@ class LoopingProvider(ModelProvider):
 async def test_max_turns_forces_final_answer(services):
     services.model_provider = LoopingProvider()
     case_id = services.store.create_case("x")
-    ctx = AgentContext.for_role(services, case_id, role="verifier", stage="verifying")
-    agent = Agent[AgentContext](name="v", tools=list(BRIEF_TOOLS), output_type=schemas.VerificationBatch, model="m")
+    ctx = AgentContext.for_role(services, case_id, role="researcher", stage="investigating")
+    agent = Agent[AgentContext](name="v", tools=list(RESEARCH_TOOLS), output_type=schemas.ResearchReport, model="m")
     out = await run_agent(ctx, agent, "go", max_turns=3)
-    assert out == schemas.VerificationBatch(verdicts=[])
+    assert out == schemas.ResearchReport(**REPORT)
     assert any("hit max_turns" in e["message"] for e in services.store.list_events(case_id))
     runs = services.db.query("SELECT error FROM llm_runs WHERE case_id=?", (case_id,))
     assert any(r["error"] == "finalize_after_max_turns" for r in runs)
@@ -94,9 +99,9 @@ class RepairModel(Model):
         self.seen.append(kw)
         assert kw["output_schema"] is None  # no response_format=json_schema sent
         if len(self.seen) == 1:
-            text = '```json\n{"verdicts": [{"finding_id": "F1"}]}\n```'
+            text = '```json\n{"answer": "x"}\n```'
         else:
-            text = 'Sure! {"verdicts": []}'
+            text = "Sure! " + json.dumps(REPORT)
         return ModelResponse(output=[assistant_message(text)], usage=Usage(requests=1, total_tokens=5),
                              response_id=None)
 
@@ -110,10 +115,10 @@ async def test_prompt_json_repair_and_json_mode(services):
     provider.model = RepairModel()
     services.model_provider = provider
     case_id = services.store.create_case("x")
-    ctx = AgentContext.for_role(services, case_id, role="critic", stage="t")
-    agent = Agent[AgentContext](name="c", instructions="check", output_type=schemas.VerificationBatch, model="m")
+    ctx = AgentContext.for_role(services, case_id, role="editor", stage="t")
+    agent = Agent[AgentContext](name="c", instructions="check", output_type=schemas.ResearchReport, model="m")
     out = await run_agent(ctx, agent, "go", max_turns=3)
-    assert out == schemas.VerificationBatch(verdicts=[])
+    assert out == schemas.ResearchReport(**REPORT)
     first = provider.model.seen[0]
     assert "JSON Schema" in first["system_instructions"]
     assert first["model_settings"].extra_args == {"response_format": {"type": "json_object"}}
@@ -123,8 +128,8 @@ async def test_prompt_json_repair_and_json_mode(services):
 def test_prompt_json_agent_skips_json_mode_when_tools_present():
     from diligence.roles.runner import prompt_json_agent
 
-    agent = Agent(name="r", instructions="x", tools=list(BRIEF_TOOLS), output_type=schemas.ResearchBrief)
-    cloned = prompt_json_agent(agent, schemas.ResearchBrief, json_mode=True)
+    agent = Agent(name="r", instructions="x", tools=list(CLARIFY_TOOLS), output_type=schemas.ClarifyTurn)
+    cloned = prompt_json_agent(agent, schemas.ClarifyTurn, json_mode=True)
     assert cloned.output_type is None and not (cloned.model_settings.extra_args or {})
 
 
@@ -148,10 +153,10 @@ async def test_reasoning_effort_and_extra_body_reach_the_request():
 
     client = AsyncOpenAI(api_key="k", base_url="https://llm.test/v1")
     client.chat.completions.create = fake_create
-    s = Settings(llm={"reasoning_effort": "low", "role_reasoning_effort": {"planner": "high"},
+    s = Settings(llm={"reasoning_effort": "low", "role_reasoning_effort": {"supervisor": "high"},
                       "extra_body": {"thinking": {"type": "enabled"}}})
     model = OpenAIChatCompletionsModel("m", client)
-    agent = Agent(name="p", instructions="x", model=model, model_settings=model_settings(s, "planner"))
+    agent = Agent(name="p", instructions="x", model=model, model_settings=model_settings(s, "supervisor"))
     await Runner.run(agent, "hi", run_config=RunConfig(tracing_disabled=True))
     assert captured["reasoning_effort"] == "high"
     assert captured["extra_body"] == {"thinking": {"type": "enabled"}}
@@ -169,7 +174,7 @@ class SearchingModel(Model):
         items = kw["input"] if isinstance(kw["input"], list) else []
         self.outputs = [str(i.get("output")) for i in items if isinstance(i, dict) and i.get("type") == "function_call_output"]
         if self.outputs and "Research phase is over" in self.outputs[-1]:
-            out = [assistant_message(json.dumps({"verdicts": []}))]
+            out = [assistant_message(json.dumps(REPORT))]
         else:
             out = [function_call("web_search", {"query": "acme T1", "news": False, "recent": ""}, call_id=f"s{self.n}")]
         return ModelResponse(output=out, usage=Usage(requests=1, total_tokens=10), response_id=None)
@@ -189,18 +194,18 @@ async def test_salvage_phase_blocks_search_and_nudges_evidence(services, tmp_pat
     services.model_provider = provider
     case_id = services.store.create_case("x")
     ctx = AgentContext.for_role(services, case_id, role="researcher", stage="research", task_id="T1")
-    kwargs = dict(name="r", tools=[web_search], output_type=schemas.VerificationBatch, model="m")
+    kwargs = dict(name="r", tools=[web_search], output_type=schemas.ResearchReport, model="m")
     if not sandboxed:
-        out = await run_agent(ctx, Agent[AgentContext](**kwargs), "go", max_turns=4, salvage_turns=3)
+        out = await run_agent(ctx, Agent[AgentContext](**kwargs), "go", max_turns=5, salvage_turns=3)
     else:  # SandboxAgent: the salvage run must not reuse the agent instance of the outer run
         sp = SandboxProvider(SandboxSettings(backend="unix_local"))
         (tmp_path / "lib").mkdir()
         async with sp.open(workspace_dir=tmp_path / "ws", library_dir=tmp_path / "lib") as sbx:
             agent = sp.build_agent(library_dir=sbx.library_dir, **kwargs)
-            out = await run_agent(ctx, agent, "go", max_turns=4, salvage_turns=3, sandbox_config=sbx.run_config())
-    assert out == schemas.VerificationBatch(verdicts=[])
+            out = await run_agent(ctx, agent, "go", max_turns=5, salvage_turns=3, sandbox_config=sbx.run_config())
+    assert out == schemas.ResearchReport(**REPORT)
     outputs = provider.model.outputs
-    assert any("not recorded any evidence" in o for o in outputs)     # nudge after >= 3 searches
+    assert any("not recorded any reference" in o for o in outputs)    # nudge after >= 4 searches
     assert "Research phase is over" in outputs[-1]                     # search disabled in salvage
     assert ctx.finalizing is False
     assert any("salvage phase" in e["message"] for e in services.store.list_events(case_id))

@@ -89,9 +89,8 @@ function ReviewPane({ caseId, version, html, latest }: { caseId: string; version
       const cite = t.closest("a.cite") as HTMLAnchorElement | null;
       if (cite) {
         e.preventDefault();
-        const ref = cite.dataset.ref ?? "";
-        if (ref.startsWith("F")) openDrawer({ type: "finding", id: ref });
-        else if (ref.startsWith("S")) openDrawer({ type: "source", id: ref });
+        const n = parseInt(cite.dataset.ref ?? "", 10);  // case reference number (the text shows the display number)
+        if (Number.isFinite(n)) openDrawer({ type: "reference", n });
         return;
       }
       const link = t.closest("a[href^='#']") as HTMLAnchorElement | null;
@@ -338,7 +337,7 @@ function AnnotationList({ caseId, version, notes, active, onLocate, onAddBlock, 
         <div className="mb-2 rounded-md bg-canvas px-2.5 py-2 text-[12px] text-ink-2">
           Select text in the report to comment on it, or click a paragraph and
           <button disabled={!canAdd} onClick={onAddBlock} className="mx-1 font-medium text-accent-2 enabled:hover:underline disabled:text-ink-3">comment on the block</button>.
-          Citations open their evidence.
+          Citations open their reference.
         </div>
         <div className="flex flex-col gap-2">
           {rows.map((n) => card(n))}

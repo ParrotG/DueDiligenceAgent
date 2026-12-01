@@ -1,4 +1,5 @@
 import { useLiveCase, useUi } from "@/lib/store";
+import { cn } from "@/lib/utils";
 import { CheckpointCard } from "../interrupts/CheckpointCard";
 import { CopilotPanel } from "../CopilotPanel";
 
@@ -14,7 +15,8 @@ export function RightPanel() {
   return (
     <div className="flex h-full flex-col">
       {interrupt && (
-        <div className="max-h-[62%] shrink-0 overflow-y-auto border-b border-line scroll-thin">
+        <div className={cn("shrink-0 overflow-y-auto border-b border-line scroll-thin",
+                           interrupt.kind === "confirm_scope" ? "max-h-[85%]" : "max-h-[62%]")}>
           <CheckpointCard key={`${caseId}-${interrupt.id}`} caseId={caseId} interruptId={interrupt.id} kind={interrupt.kind} />
         </div>
       )}

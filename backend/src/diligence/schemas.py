@@ -3,6 +3,13 @@
 Models used as an agent ``output_type`` deliberately declare **no default
 values** so that they stay compatible with strict JSON-schema structured output
 on OpenAI-compatible endpoints.
+
+Data model in one paragraph: the clarify agent and the user agree on a :class:`CaseScope`
+(subject profile + the questions to answer). The supervisor works on an *investigation board*
+(questions with answers, claims = observations / hypotheses / conclusions, reviewer comments,
+questions to the user) and delegates research tasks. Research agents read sources and record
+:class:`ReferenceRecord` entries – one per cited source, numbered 1, 2, 3 ... per case, holding
+the relevant excerpts and a source assessment. Everything downstream cites references as ``[n]``.
 """
 
 from __future__ import annotations
@@ -15,23 +22,7 @@ Level = Literal["high", "medium", "low"]
 
 
 # --------------------------------------------------------------------------
-# Stage 1: Intake (intent classification / routing)
-# --------------------------------------------------------------------------
-class IntakeDecision(BaseModel):
-    """Router output: what the user wants and whether we can serve it."""
-
-    intent: Literal["new_investigation", "follow_up_question", "out_of_scope"] = Field(
-        description="new_investigation: due diligence on a named organisation; "
-        "follow_up_question: a question about an existing report; out_of_scope: anything else."
-    )
-    subject: str = Field(description="Name of the organisation to investigate as written by the user, or ''.")
-    purpose: str = Field(description="Why the user wants the investigation (stated or reasonably implied), or ''.")
-    focus_areas: list[str] = Field(description="Specific aspects the user asked to focus on.")
-    reply: str = Field(description="Short reply to the user when intent is not new_investigation, else ''.")
-
-
-# --------------------------------------------------------------------------
-# Stage 2: Research brief
+# Clarify: subject profile + questions agreed with the user
 # --------------------------------------------------------------------------
 class Identifier(BaseModel):
     scheme: str = Field(description="e.g. ticker, LEI, SEC CIK, company registration number, ISIN")
@@ -68,7 +59,13 @@ class Candidate(BaseModel):
     distinguishing_facts: str
 
 
-class ResearchBrief(BaseModel):
+class ScopeQuestion(BaseModel):
+    id: str = Field(description="Q1, Q2 ...")
+    question: str = Field(description="One answerable, bounded question (entity, period, what counts as an answer).")
+    why: str = Field(description="Why the answer matters for the user's decision (one sentence).")
+
+
+class CaseScope(BaseModel):
     subject_name: str = Field(description="Canonical (legal) name of the subject.")
     entity_type: str = Field(description="e.g. listed company, private company, SOE, fund")
     summary: str = Field(description="3-6 sentence overview of the subject.")
@@ -80,138 +77,214 @@ class ResearchBrief(BaseModel):
     aliases: list[Alias]
     related_entities: list[RelatedEntity]
     history: list[Milestone]
-    key_features: list[str] = Field(description="Salient characteristics relevant to due diligence.")
-    initial_red_flags: list[str] = Field(description="Potential issues noticed during scoping (unverified).")
-    investigation_purpose: str
-    focus_areas: list[str]
-    proposed_topics: list[str] = Field(description="Topics worth deeper research in the next stage.")
-    search_terms: list[str] = Field(
-        description="Expanded search keywords: aliases, local-language names, tickers, key people."
-    )
+    purpose: str = Field(description="Why the user investigates (stated or agreed), e.g. 'potential supplier'.")
+    key_signals: list[str] = Field(description="Notable features or early warning signs seen while scoping "
+                                               "(unverified; worth investigating).")
+    questions: list[ScopeQuestion] = Field(description="5-8 questions the investigation should answer.")
     is_ambiguous: bool = Field(description="True if the request could refer to several distinct entities.")
     candidates: list[Candidate]
-    clarifying_questions: list[str]
-    source_ids: list[str] = Field(description="Library source ids (S#) the brief relies on.")
+    source_ids: list[str] = Field(description="Library source ids (S#) the profile relies on.")
+
+
+class ClarifyTurn(BaseModel):
+    message: str = Field(description="Reply to the user: what you understood, what you propose, what you "
+                                     "need from them. Plain language, a few sentences.")
+    questions_for_user: list[str] = Field(description="Clarifying questions for the user (purpose, focus, "
+                                                      "which entity); [] when nothing is unclear.")
+    scope: CaseScope
 
 
 # --------------------------------------------------------------------------
-# Stage 3: Research plan
+# References (the evidence library)
+# --------------------------------------------------------------------------
+class Excerpt(BaseModel):
+    text: str
+    kind: Literal["quote", "summary"] = "quote"
+    start: int | None = None          # character offsets in the archived text (quotes)
+    end: int | None = None
+    page: int | None = None           # PDF page, when known
+    note: str = ""                    # what the excerpt shows / why it matters
+    added_by: str = ""
+
+
+class Assessment(BaseModel):
+    """A research agent's evaluation of a source for the question it worked on."""
+
+    text: str                         # provenance, independence, consistency, timeliness ...
+    reliability: str = "medium"       # high | medium | low
+    primary: bool | None = None       # first-hand information?
+    by: str = ""
+    task_id: str = ""
+
+
+class ReferenceRecord(BaseModel):
+    n: int                            # citation number within the case: [n]
+    case_id: str
+    source_id: str
+    excerpts: list[Excerpt] = Field(default_factory=list)
+    assessments: list[Assessment] = Field(default_factory=list)
+    created_at: str = ""
+
+
+class SourceRecord(BaseModel):
+    id: str
+    case_id: str
+    url: str
+    final_url: str
+    title: str
+    site: str
+    published: str | None
+    fetched_at: str
+    method: str
+    content_hash: str
+    tier: str
+    path: str
+    chars: int
+    author: str = ""
+    pages: int = 0                    # PDF page count (0 = not a PDF)
+    links: int = 0                    # number of extracted hyperlinks
+    added_by: str = ""
+
+
+# --------------------------------------------------------------------------
+# Investigation board
 # --------------------------------------------------------------------------
 class ResearchTask(BaseModel):
-    id: str = Field(description="Short id such as T1, T2 ...")
-    title: str
-    dimension: str
-    question: str = Field(description="The precise sub-question the worker must answer.")
-    rationale: str
-    seed_queries: list[str]
-    success_criteria: str
-    priority: Level
+    id: str                           # T1, T2 ...
+    question: str
+    guidance: str = ""
+    question_ids: list[str] = Field(default_factory=list)
+    claim_ids: list[str] = Field(default_factory=list)
+    follow_up_of: str = ""
 
 
-class ResearchPlan(BaseModel):
-    objective: str
-    tasks: list[ResearchTask]
-    out_of_scope: list[str]
+class Lead(BaseModel):
+    lead: str = Field(description="A new name, event, document, keyword or direction worth investigating.")
+    why: str
 
 
-# --------------------------------------------------------------------------
-# Stage 4: Worker (researcher <-> critic)
-# --------------------------------------------------------------------------
-class DraftFinding(BaseModel):
-    statement: str = Field(description="One self-contained factual statement.")
-    kind: Literal["fact", "allegation", "assessment"]
-    significance: Level
-    risk_flag: bool = Field(description="True if this finding indicates a due-diligence risk.")
+class ResearchReport(BaseModel):
+    """Output of a research agent for one task."""
+
+    answer: str = Field(description="Direct answer to the task question in a few sentences; cite references "
+                                    "as [n]. State what the evidence shows and how strong it is.")
     confidence: Level
-    evidence_ids: list[str] = Field(description="Evidence ids (E#) returned by record_evidence.")
-
-
-class SubReportDraft(BaseModel):
-    task_id: str
-    answer_summary: str = Field(description="Direct answer to the task question in 2-5 sentences.")
-    findings: list[DraftFinding]
-    gaps: list[str] = Field(description="What could not be established.")
+    leads: list[Lead] = Field(description="Promising directions outside this task (for the supervisor).")
+    open_issues: list[str] = Field(description="What remains unclear or could not be found, briefly.")
     queries_tried: list[str]
 
 
-class CriticReview(BaseModel):
-    resolved: bool = Field(description="True if the sub-question is adequately answered.")
-    coverage_score: int = Field(description="0-10: how completely the question is answered.")
-    evidence_quality: Literal["strong", "adequate", "weak"]
-    issues: list[str]
-    weak_findings: list[int] = Field(description="0-based indexes of findings with weak/irrelevant evidence.")
-    follow_up_instructions: str
-    suggested_queries: list[str]
+QuestionStatus = Literal["open", "answered", "partial", "unverifiable", "dropped"]
+ClaimKind = Literal["observation", "hypothesis", "conclusion"]
+ClaimStatus = Literal["open", "supported", "weakened", "refuted", "unverifiable"]
 
 
-class SubReport(BaseModel):
-    """Persisted result of one research task."""
+class QuestionRecord(BaseModel):
+    id: str                           # Q#
+    question: str
+    why: str = ""
+    origin: str = "clarify"           # clarify | user | supervisor | reviewer
+    status: QuestionStatus = "open"
+    answer: str = ""                  # cites [n]
+    confidence: str = ""
+    missing: str = ""                 # unverifiable: what is missing and how it could be obtained
+    updated_by: str = ""
 
-    task_id: str
-    answer_summary: str
-    finding_ids: list[str]
-    gaps: list[str]
-    queries_tried: list[str]
-    resolved: bool
-    coverage_score: int
-    evidence_quality: str
-    rounds: int
-    critic_issues: list[str] = Field(default_factory=list)
+
+class ClaimRecord(BaseModel):
+    id: str                           # C#
+    kind: ClaimKind
+    statement: str
+    reasoning: str = ""               # how the evidence leads to the statement
+    support: list[int] = Field(default_factory=list)   # reference numbers
+    counter: list[int] = Field(default_factory=list)
+    status: ClaimStatus = "open"
+    confidence: str = "medium"
+    impact: str = "medium"            # decision impact: high | medium | low
+    question_ids: list[str] = Field(default_factory=list)
+    created_by: str = ""
+
+
+class ReviewRecord(BaseModel):
+    id: str                           # V#
+    round: int = 0
+    target: str = ""                  # C# / Q# / '' (the investigation as a whole)
+    kind: str = "reasoning"           # reasoning | alternative | missing | evidence
+    comment: str = ""
+    suggestion: str = ""
+    blocking: bool = False
+    status: Literal["open", "addressed", "dismissed"] = "open"
+    response: str = ""
+
+
+class UserQuestionRecord(BaseModel):
+    """A non-blocking question to the user: work continues on the default assumption."""
+
+    id: str                           # U#
+    question: str
+    default_assumption: str = ""
+    answer: str = ""
+    status: Literal["open", "answered", "withdrawn"] = "open"
+    asked_by: str = ""
+    seen: bool = False                # the supervisor has received the answer
+    created_at: str = ""
+    answered_at: str = ""
+
+
+class SupervisorTurn(BaseModel):
+    summary: str = Field(description="What you did and decided this round (1-3 sentences, shown to the user).")
+    plan: str = Field(description="Your current investigation plan and priorities, carried to your next round.")
+    next: Literal["wait", "review", "finish", "budget"] = Field(
+        description="wait = let running research finish; review = ask the reviewer now; finish = ready to "
+                    "write the report; budget = ask the user for more budget (explain in summary).")
+
+
+class ReviewItem(BaseModel):
+    target: str = Field(description="C# / Q# the comment is about, or '' for the investigation as a whole.")
+    kind: Literal["reasoning", "alternative", "missing", "evidence"]
+    comment: str
+    suggestion: str = Field(description="Concrete check, search or reframing that would settle the point.")
+    blocking: bool = Field(description="True only if this could change the overall judgement.")
+
+
+class ReviewerTurn(BaseModel):
+    progress_note: str = Field(description="Plain-language progress update for the user (2-5 sentences): what "
+                                           "is known so far, what is being checked, what comes next.")
+    items: list[ReviewItem]
+    resolved_reviews: list[str] = Field(description="V# of earlier comments that are now adequately addressed.")
+    ready: bool = Field(description="True if the investigation is sufficient to write the report.")
 
 
 # --------------------------------------------------------------------------
-# Stage 5a: Verification
+# Report
 # --------------------------------------------------------------------------
-class FindingVerdict(BaseModel):
-    finding_id: str
-    verdict: Literal["supported", "partial", "unsupported", "contradicted"]
-    confidence: Level
-    note: str
-    additional_evidence_ids: list[str]
+Severity = Literal["high", "medium", "low", "unverified"]
 
 
-class VerificationBatch(BaseModel):
-    verdicts: list[FindingVerdict]
-
-
-# --------------------------------------------------------------------------
-# Stage 5b: Synthesis
-# --------------------------------------------------------------------------
 class KeyRisk(BaseModel):
     title: str
-    severity: Level
-    description: str = Field(description="Explanation citing findings as [F#].")
-    finding_ids: list[str]
+    severity: Severity = Field(description="Impact if true; 'unverified' when a potentially material concern "
+                                           "could not be confirmed or ruled out.")
+    description: str = Field(description="What the risk is and why it matters, citing references as [n]. For "
+                                          "unverified: what is missing and how it could be checked.")
+    refs: list[int] = Field(description="Reference numbers supporting the risk.")
 
 
 class ReportSection(BaseModel):
     heading: str
     icon: str = Field(description="Lucide icon name for the section heading (e.g. 'scale', 'landmark'), or ''.")
-    body: str = Field(description="Markdown paragraphs; every factual sentence cites findings as [F#].")
-
-
-FigureKind = Literal[
-    "timeline", "risk_overview", "metric_chart", "ownership_structure",
-    "evidence_screenshot", "reference_image", "custom",
-]
-
-
-class FigureRequest(BaseModel):
-    """A figure the report editor would like the illustrator to produce."""
-
-    kind: FigureKind
-    purpose: str = Field(description="What the reader should learn from the figure.")
-    section_heading: str = Field(description="Heading of the report section where it belongs.")
-    data_refs: list[str] = Field(description="Ids the figure is based on: D# datapoints, F# findings or E# evidence.")
+    body: str = Field(description="Markdown paragraphs; cite references as [n].")
 
 
 class TimelineEntry(BaseModel):
     date: str
     event: str
-    finding_ids: list[str]
+    refs: list[int]
 
 
 class FinalReport(BaseModel):
+    storyline: str = Field(description="Internal outline written first: the core judgement, the 3-5 supporting "
+                                       "arguments and what the reader must take away. Not printed.")
     title: str
     subject: str
     overall_risk: Literal["high", "elevated", "moderate", "low", "insufficient_information"]
@@ -219,15 +292,13 @@ class FinalReport(BaseModel):
     key_risks: list[KeyRisk]
     sections: list[ReportSection]
     timeline: list[TimelineEntry]
-    information_gaps: list[str]
+    information_gaps: list[str] = Field(description="Only material questions that could not be verified: what "
+                                                    "is missing, why, and how it could be obtained.")
     excluded_notes: str = Field(description="Low-relevance material intentionally left out, briefly.")
-    figure_plan: list[FigureRequest] = Field(
-        description="0-6 figures that would help the reader (only where data exists)."
-    )
 
 
 # --------------------------------------------------------------------------
-# Stage 5b': light revision (editor)
+# Light revision (editor)
 # --------------------------------------------------------------------------
 class BlockEdit(BaseModel):
     """One local change addressed to an annotatable report block."""
@@ -239,10 +310,10 @@ class BlockEdit(BaseModel):
                                   "the risk description, timeline event, gap or figure caption. '' for delete, "
                                   "or to keep a risk / timeline text unchanged.")
     title: str = Field(description="risk.N only: new risk title; '' = keep. Required when inserting a risk.")
-    severity: Literal["", "high", "medium", "low"] = Field(description="risk.N only; '' = keep.")
+    severity: Literal["", "high", "medium", "low", "unverified"] = Field(description="risk.N only; '' = keep.")
     date: str = Field(description="tl.N only: event date; '' = keep.")
-    finding_ids: list[str] = Field(description="risk.N / tl.N only: the complete list of supporting F# ids "
-                                               "after the edit; [] = keep the current list.")
+    refs: list[int] = Field(description="risk.N / tl.N only: the complete list of supporting reference numbers "
+                                        "after the edit; [] = keep the current list.")
     annotation_ids: list[str] = Field(description="N# annotations this edit addresses.")
 
 
@@ -262,8 +333,18 @@ class ReportEditPlan(BaseModel):
 
 
 # --------------------------------------------------------------------------
-# Stage 5c: Illustration
+# Figures
 # --------------------------------------------------------------------------
+FigureKind = Literal["timeline", "metric_chart", "ownership_structure", "evidence_screenshot", "reference_image"]
+
+
+class FigureRequest(BaseModel):
+    kind: FigureKind
+    purpose: str = Field(description="What the reader should learn from the figure, including the data to show.")
+    section_heading: str = Field(description="Report section heading where it belongs.")
+    refs: list[int] = Field(description="Reference numbers holding the data.")
+
+
 class FigurePlacement(BaseModel):
     figure_id: str = Field(description="G# id of a figure created in this case.")
     section_heading: str = Field(
@@ -279,54 +360,6 @@ class FigureSelection(BaseModel):
     notes: str = Field(description="Short notes on review outcomes and figures left out.")
 
 
-# --------------------------------------------------------------------------
-# Storage-side records
-# --------------------------------------------------------------------------
-class SourceRecord(BaseModel):
-    id: str
-    case_id: str
-    url: str
-    final_url: str
-    title: str
-    site: str
-    published: str | None
-    fetched_at: str
-    method: str
-    content_hash: str
-    tier: str
-    path: str
-    chars: int
-    added_by: str = ""
-
-
-class EvidenceRecord(BaseModel):
-    id: str
-    case_id: str
-    source_id: str
-    quote: str
-    char_start: int | None
-    char_end: int | None
-    note: str = ""
-    task_id: str | None = None
-    created_by: str = ""
-
-
-class DatapointRecord(BaseModel):
-    """A quantitative fact (metric value for a period) backed by one evidence quote."""
-
-    id: str
-    case_id: str
-    metric: str
-    value: float
-    unit: str
-    period: str
-    entity: str
-    evidence_id: str
-    note: str = ""
-    task_id: str | None = None
-    created_by: str = ""
-
-
 class FigureRecord(BaseModel):
     id: str
     case_id: str
@@ -335,9 +368,7 @@ class FigureRecord(BaseModel):
     caption: str = ""
     alt_text: str = ""
     spec: dict = Field(default_factory=dict)
-    finding_ids: list[str] = Field(default_factory=list)
-    datapoint_ids: list[str] = Field(default_factory=list)
-    source_ids: list[str] = Field(default_factory=list)
+    refs: list[int] = Field(default_factory=list)
     asset_id: str = ""
     path: str = ""                 # relative to the case directory
     width: int = 0
@@ -374,20 +405,9 @@ class AssetRecord(BaseModel):
     source_id: str = ""
 
 
-class FindingRecord(BaseModel):
-    id: str
-    case_id: str
-    task_id: str
-    statement: str
-    kind: str
-    significance: str
-    risk_flag: bool
-    confidence: str
-    evidence_ids: list[str]
-    status: str
-    verifier_note: str = ""
-
-
+# --------------------------------------------------------------------------
+# Reviewer annotations on the report
+# --------------------------------------------------------------------------
 AnnotationKind = Literal["factual_error", "wording", "missing", "remove", "figure", "question", "other"]
 
 

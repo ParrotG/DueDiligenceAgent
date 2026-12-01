@@ -46,8 +46,10 @@ class EventBus:
         data: dict[str, Any] | None = None,
     ) -> None:
         event_id = self.store.log_event(case_id, kind, message, stage=stage, agent=agent, data=data)
+        from .storage.store import utcnow
+
         event = {
-            "id": event_id, "case_id": case_id, "kind": kind, "message": message,
+            "id": event_id, "case_id": case_id, "ts": utcnow(), "kind": kind, "message": message,
             "stage": stage, "agent": agent, "data": data or {},
         }
         for listener in list(self._listeners):

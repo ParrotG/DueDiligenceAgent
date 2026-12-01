@@ -74,6 +74,7 @@ table.glance th { background: var(--panel); width: 28%; white-space: nowrap; }
 table.glance th .icon { margin-right: 5pt; }
 table.sources td { word-break: break-word; }
 .cite { font-size: 8.5pt; white-space: nowrap; }
+.cites { font-size: 8.5pt; white-space: nowrap; color: var(--accent); }
 
 /* ---------------------------------------------------------------- figures */
 figure.fig { margin: 8pt 0 12pt; text-align: center; break-inside: avoid; page-break-inside: avoid; }
@@ -84,9 +85,10 @@ figcaption strong { color: var(--ink); }
 .credit { font-size: 8pt; }
 
 /* ---------------------------------------------------------------- appendices */
-.finding { margin-top: 8pt; break-inside: avoid; }
-.finding-head strong { color: var(--accent); }
-.statement { margin-bottom: 2pt; }
+ol.references { padding-left: 22pt; }
+ol.references > li { margin-top: 7pt; break-inside: avoid; }
+ol.references > li::marker { color: var(--accent); font-weight: 600; }
+.apa { padding-left: 0; }
 .quote { font-size: 9pt; margin-left: 14pt; margin-bottom: 3pt; }
 .factcheck, .review { margin-left: 14pt; }
 .provenance li { margin-bottom: 5pt; }
@@ -129,5 +131,5 @@ figcaption strong { color: var(--ink); }
   mark.db-note.resolved { background: #d9f2dd; }
   mark.db-note.active { outline: 2px solid #f2a600; }
   [data-block].db-has-note { box-shadow: -4px 0 0 #f2a600; }
-  .finding.db-focus { background: #fff6d6; }
+  ol.references > li.db-focus { background: #fff6d6; }
 }

@@ -5,7 +5,9 @@ Pipeline for one URL:
 1. Safety checks (scheme, blocked domains, local/private hosts).
 2. Disk cache lookup (keyed by URL, TTL from config).
 3. Static fetch with HTTPX (streamed, size-capped).
-4. Content handling by type: HTML -> Trafilatura, PDF -> pypdf, text -> as is.
+4. Content handling by type: HTML -> Trafilatura (main text) + hyperlinks, PDF -> page-marked
+   layout text (docling native pipeline, see :mod:`.pdf`; the PDF bytes are kept for page views),
+   text -> as is.
 5. If the static result is unusable (blocked, too short, JS shell) and
    Playwright is enabled, render the page in headless Chromium and extract again.
 """
@@ -21,10 +23,10 @@ import ipaddress
 import json
 import logging
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urljoin, urlparse
 
 import httpx
 import trafilatura
@@ -49,13 +51,18 @@ class FetchedDocument:
     content_type: str
     fetched_at: str
     truncated: bool = False
+    links: list[dict] = field(default_factory=list)   # [{"url", "text"}] in page order
+    pages: int = 0                                     # PDF page count
+    pdf: bytes | None = field(default=None, repr=False)
 
     @property
     def content_hash(self) -> str:
         return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        d.pop("pdf", None)
+        return d
 
 
 class FetchError(RuntimeError):
@@ -249,11 +256,13 @@ class Fetcher:
             headers["User-Agent"] = ua
         async with client.stream("GET", url, headers=headers) as resp:
             ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            is_pdf = ctype == "application/pdf" or urlparse(str(resp.url)).path.lower().endswith(".pdf")
+            limit = self.settings.max_pdf_bytes if is_pdf else self.settings.max_bytes
             chunks: list[bytes] = []
             size = 0
             async for chunk in resp.aiter_bytes():
                 size += len(chunk)
-                if size > self.settings.max_bytes:
+                if size > limit:
                     break
                 chunks.append(chunk)
             body = b"".join(chunks)
@@ -262,7 +271,7 @@ class Fetcher:
             encoding = resp.encoding or "utf-8"
 
         if body[:5] == b"%PDF-" or (ctype == "application/pdf" and status < 400):
-            return self._from_pdf(url, final_url, status, body)
+            return await asyncio.to_thread(self._from_pdf, url, final_url, status, body)
         if ctype.startswith("text/plain") or ctype in ("application/json", "text/csv"):
             text = body.decode(encoding, errors="replace")
             return self._make_doc(url, final_url, status, "", text, None, None, "text", ctype)
@@ -330,23 +339,21 @@ class Fetcher:
             author = get("author")
         if not text:
             text = trafilatura.html2txt(html) or ""
-        return self._make_doc(url, final_url, status, title, text, published, author, method, ctype, site)
+        doc = self._make_doc(url, final_url, status, title, text, published, author, method, ctype, site)
+        doc.links = extract_links(html, final_url, self.settings.max_links)
+        return doc
 
     def _from_pdf(self, url: str, final_url: str, status: int, body: bytes) -> FetchedDocument:
-        from pypdf import PdfReader
+        from .pdf import extract_text
 
+        s = self.settings
         try:
-            reader = PdfReader(io.BytesIO(body))
-            pages = []
-            for page in reader.pages:
-                pages.append(page.extract_text() or "")
-                if sum(len(p) for p in pages) > self.settings.max_chars:
-                    break
-            text = "\n\n".join(pages)
-            title = (reader.metadata.title if reader.metadata else "") or ""
+            res = extract_text(body, engine=s.pdf_engine, max_pages=s.max_pdf_pages, max_chars=s.max_pdf_chars)
         except Exception as exc:
             raise FetchError(f"PDF parsing failed for {url}: {exc}") from exc
-        return self._make_doc(url, final_url, status, title, text, None, None, "pdf", "application/pdf")
+        doc = self._make_doc(url, final_url, status, res.title, res.text, None, None, "pdf", "application/pdf")
+        doc.pages, doc.pdf = res.pages, body
+        return doc
 
     def _make_doc(
         self, url, final_url, status, title, text, published, author, method, ctype, site=""
@@ -366,8 +373,9 @@ class Fetcher:
         )
 
     def _truncate(self, doc: FetchedDocument) -> FetchedDocument:
-        if len(doc.text) > self.settings.max_chars:
-            doc.text = doc.text[: self.settings.max_chars]
+        limit = self.settings.max_pdf_chars if doc.method == "pdf" else self.settings.max_chars
+        if len(doc.text) > limit:
+            doc.text = doc.text[:limit]
             doc.truncated = True
         return doc
 
@@ -386,7 +394,13 @@ class Fetcher:
         if age_h > self.settings.cache_ttl_hours:
             return None
         try:
-            return FetchedDocument(**json.loads(path.read_text("utf-8")))
+            doc = FetchedDocument(**json.loads(path.read_text("utf-8")))
+            if doc.method == "pdf":
+                pdf_path = path.with_suffix(".pdf")
+                if not pdf_path.exists():
+                    return None
+                doc.pdf = pdf_path.read_bytes()
+            return doc
         except Exception:
             return None
 
@@ -396,6 +410,8 @@ class Fetcher:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(doc.to_dict(), ensure_ascii=False), "utf-8")
+        if doc.pdf is not None:
+            path.with_suffix(".pdf").write_bytes(doc.pdf)
 
 
 # Find the first snippet on the page (window.find), overlay a highlight on its client rects and
@@ -430,6 +446,36 @@ _HIGHLIGHT_JS = """
   return null;
 }
 """
+
+
+_SKIP_SCHEMES = ("mailto:", "javascript:", "tel:", "data:", "#")
+
+
+def extract_links(html: str, base_url: str, limit: int = 400) -> list[dict]:
+    """Hyperlinks of a page (absolute http(s) URLs with their anchor text), deduplicated, in page
+    order. Navigation boilerplate is not removed here; :func:`rank_links` scores links per query."""
+    try:
+        import lxml.html
+
+        root = lxml.html.fromstring(html)
+    except Exception:
+        return []
+    seen: set[str] = set()
+    out: list[dict] = []
+    own = urldefrag(base_url)[0]
+    for a in root.iter("a"):
+        href = (a.get("href") or "").strip()
+        if not href or href.lower().startswith(_SKIP_SCHEMES):
+            continue
+        url = urldefrag(urljoin(base_url, href))[0]
+        if not url.startswith(("http://", "https://")) or url == own or url in seen:
+            continue
+        text = " ".join((a.text_content() or "").split()) or (a.get("title") or "").strip()
+        seen.add(url)
+        out.append({"url": url, "text": text[:200]})
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _clean_text(text: str) -> str:

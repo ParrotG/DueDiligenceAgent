@@ -1,11 +1,15 @@
-"""Stage 5c – Illustrator: figures for the drafted report.
+"""Illustrator: figures for the report, run as a sub-agent of the report writer.
 
-1. Deterministic standard figures from verified data (timeline, risk overview, structure,
-   metric charts) – no LLM involved, always available as a fallback.
-2. Illustrator agent (optional, ``report.illustrate``): reviews figures visually, fixes or adds
-   charts (make_chart / sandbox matplotlib), evidence screenshots and licensed reference images,
-   then selects and places figures with captions and alt text.
-3. Deterministic validation of the selection (ids, files, sections, limits).
+The writer calls ``make_figures`` with figure requests (kind, purpose, section, references);
+this module then
+
+1. renders deterministic standard figures (timeline, scoping structure) as a fallback;
+2. runs the illustrator agent (optional, ``report.illustrate``): charts from reference data
+   (values checked against the references), visual review, evidence screenshots and licensed
+   reference images, then a selection with placement, captions and alt text;
+3. validates the selection (ids, files, sections, limits).
+
+``run_illustration`` is also used directly for figure-only revisions of a report version.
 """
 
 from __future__ import annotations
@@ -17,9 +21,10 @@ from pathlib import Path
 
 from agents import Agent
 
+from .. import references as R
 from ..llm import model_settings
 from ..report import figures as F
-from ..schemas import FigureSelection, FinalReport, ResearchBrief
+from ..schemas import CaseScope, FigureRequest, FigureSelection, FinalReport
 from .context import AgentContext
 from .prompts import ILLUSTRATOR, build_instructions
 from .report_tools import ILLUSTRATOR_TOOLS, SANDBOX_FIGURE_TOOLS, _fig_line
@@ -27,18 +32,17 @@ from .runner import run_agent
 
 SPECIAL_SECTIONS = ("executive_summary", "key_risks", "timeline", "appendix")
 DEFAULT_CAPTIONS = {
-    "timeline": "Key events in the subject's history, drawn from the cited findings.",
-    "risk_overview": "Risk-flagged findings by research area and significance.",
+    "timeline": "Key events in the subject's history, from the cited references.",
     "ownership_structure": "Group and control relationships identified during scoping; dashed lines "
                            "are not independently verified.",
-    "metric_chart": "{title} by period, from verified datapoints.",
 }
 SANDBOX_NOTE = """\
 ## Custom charts in the sandbox
-`work/datapoints.json` holds all verified datapoints. Matplotlib and Graphviz are installed. Only
-when make_chart cannot express a needed chart (at most {limit}): write a script with run_python that saves a PNG to
-`work/figures/<name>.png` (dpi 200, ~7x4 inches, sans-serif, labelled axes with units, bars from
-zero, one y-axis), then call register_sandbox_figure with the D#/F# ids it uses."""
+`work/references.json` holds the references with their excerpts. Matplotlib and Graphviz are
+installed. Only when make_chart cannot express a needed chart (at most {limit}): write a script with
+run_python that saves a PNG to `work/figures/<name>.png` (dpi 200, ~7x4 inches, sans-serif, labelled
+axes with units, bars from zero, one y-axis), then call register_sandbox_figure with the reference
+numbers it uses."""
 
 
 def build_illustrator_agent(services, sandbox=None) -> Agent[AgentContext]:
@@ -60,47 +64,39 @@ def build_illustrator_agent(services, sandbox=None) -> Agent[AgentContext]:
     return Agent[AgentContext](**kwargs)
 
 
-def _input(services, case_id: str, version: int, report: FinalReport, standard, feedback: str) -> str:
-    store = services.store
+def _input(services, case_id: str, version: int, report: FinalReport, requests: list[FigureRequest],
+           standard, feedback: str, previous: list) -> str:
     vision = services.vision
     parts = [
-        f"## Report v{version}: {report.title}\nSubject: {report.subject} · overall risk {report.overall_risk}",
+        f"## Report v{version}: {report.title}\nSubject: {report.subject}",
         "## Section headings (valid placements)\n" + "\n".join(
-            [f"- {s.heading}: {s.body[:160].strip()}…" for s in report.sections]
+            [f"- {s.heading}" + (f": {s.body[:160].strip()}…" if s.body.strip() else "") for s in report.sections]
             + [f"- {x}" for x in SPECIAL_SECTIONS]),
-        "## Key risks\n" + ("\n".join(f"- [{k.severity}] {k.title} ({', '.join(k.finding_ids)})"
-                                       for k in report.key_risks) or "-"),
-        f"## Timeline entries: {len(report.timeline)}",
-        "## Editor's figure plan\n" + ("\n".join(
-            f"- {p.kind}: {p.purpose} → section '{p.section_heading}' (data: {', '.join(p.data_refs) or '-'})"
-            for p in report.figure_plan) or "(none)"),
+        "## Figure requests from the report writer\n" + ("\n".join(
+            f"- {q.kind}: {q.purpose} → section '{q.section_heading}' (references: "
+            f"{''.join(f'[{n}]' for n in q.refs) or '-'})" for q in requests) or "(none)"),
         "## Figures already rendered (standard)\n" + ("\n".join(_fig_line(f) for f in standard) or "(none)"),
     ]
-    dps = store.list_datapoints(case_id)
-    parts.append("## Datapoints\n" + ("\n".join(
-        f"{d.id}: {d.metric}{' (' + d.entity + ')' if d.entity else ''} {d.period} = {d.value:g} {d.unit}"
-        for d in dps[:60]) or "(none)"))
-    sources = {s.id: s for s in store.list_sources(case_id)}
-    ev_lines = []
-    for f in store.list_findings(case_id, statuses=F.USABLE):
-        if not (f.risk_flag and f.significance == "high"):
-            continue
-        for ev in store.get_evidence(case_id, f.evidence_ids)[:2]:
-            src = sources.get(ev.source_id)
-            if src:
-                kind = "pdf" if src.method == "pdf" else "web page"
-                ev_lines.append(f"- {ev.id} for {f.id} ({f.statement[:100]}): {src.site}, {src.tier}, {kind}")
-    parts.append("## Key evidence (screenshot candidates)\n" + ("\n".join(ev_lines[:12]) or "(none)"))
+    nums = list(dict.fromkeys(n for q in requests for n in q.refs))
+    if nums:
+        parts.append("## Referenced excerpts\n" + R.digest(services, case_id, nums, excerpt_chars=500,
+                                                            max_excerpts=4, assessment_chars=160))
+    if report.timeline:
+        parts.append("## Report timeline\n" + "\n".join(
+            f"- {t.date}: {t.event} {''.join(f'[{n}]' for n in t.refs)}" for t in report.timeline))
+    if previous:
+        parts.append("## Figures of the current version (being revised)\n" + "\n".join(
+            f"- {f.id} [{f.kind}] '{f.title}' in {f.section}: {f.caption}" for f in previous))
     parts.append("## Visual review\n" + (
         f"Available ({vision.mode} mode, model {vision.model}): use inspect_figure." if vision else
         "Not available: inspect_figure only returns deterministic checks; reference images limited to logos."))
     if feedback:
         parts.append("## Reviewer feedback on figures (authoritative)\n" + feedback)
-    parts.append("Review, improve and select the figures now.")
+    parts.append("Create, review and select the figures now.")
     return "\n\n".join(parts)
 
 
-def _match_section(name: str, report: FinalReport) -> str | None:
+def match_section(name: str, report: FinalReport) -> str | None:
     key = (name or "").strip().lower()
     if key in SPECIAL_SECTIONS:
         return key
@@ -126,7 +122,7 @@ def apply_selection(services, case_id: str, version: int, report: FinalReport,
             asset = store.get_asset(case_id, fig.asset_id)
             if asset is None or asset.status != "approved":
                 continue
-        section = _match_section(place.section_heading, report) or F.default_section(fig.kind, report)
+        section = match_section(place.section_heading, report) or F.default_section(fig.kind, report)
         chosen.append(fig.model_copy(update={
             "section": section, "caption": place.caption.strip() or fig.title,
             "alt_text": place.alt_text.strip() or fig.title,
@@ -150,18 +146,32 @@ def apply_selection(services, case_id: str, version: int, report: FinalReport,
     return store.list_figures(case_id, report_version=version, statuses=["selected"])
 
 
-async def run_illustration(services, case_id: str, version: int, report: FinalReport,
-                           brief: ResearchBrief | None, *, feedback: str = "") -> dict:
+def place_figures(services, case_id: str, version: int, report: FinalReport) -> list:
+    """After the final report text exists: re-match figure sections to its headings; fall back to
+    default placements for headings that changed."""
+    store = services.store
+    out = []
+    for fig in store.list_figures(case_id, report_version=version, statuses=["selected"]):
+        section = match_section(fig.section, report) or F.default_section(fig.kind, report)
+        if section != fig.section:
+            fig = store.update_figure(case_id, fig.id, section=section) or fig
+        out.append(fig)
+    return out
+
+
+async def run_illustration(services, case_id: str, version: int, report: FinalReport, scope: CaseScope | None,
+                           *, requests: list[FigureRequest] | None = None, feedback: str = "") -> dict:
     store = services.store
     ctx = AgentContext.for_role(services, case_id, role="illustrator", stage="illustrating")
     ctx.report_version = version
     ctx.scratch.update(report=report, subject=report.subject)
+    previous = store.list_figures(case_id, report_version=version, statuses=["selected"]) if feedback else []
     store.delete_figures(case_id, version)
-    standard = await F.standard_figures(services, case_id, version, report, brief,
+    standard = await F.standard_figures(services, case_id, version, report, scope,
                                         emit=lambda k, m: ctx.emit(k, m))
     ctx.emit("stage", f"{len(standard)} standard figure(s) rendered")
     selection: FigureSelection | None = None
-    if services.settings.report.illustrate:
+    if services.settings.report.illustrate and (requests or feedback or previous):
         case_dir = services.settings.case_dir(case_id)
         async with services.sandbox.open(
             workspace_dir=case_dir / "workspaces" / f"illustrator-v{version}",
@@ -169,15 +179,17 @@ async def run_illustration(services, case_id: str, version: int, report: FinalRe
         ) as sandbox:
             if sandbox is not None:
                 ctx.sandbox = sandbox
-                data = json.dumps([d.model_dump() for d in store.list_datapoints(case_id)], indent=1)
+                refs = [r.model_dump() for r in store.list_references(case_id)]
                 try:
-                    await sandbox.session.write(Path("work/datapoints.json"), io.BytesIO(data.encode()))
+                    await sandbox.session.write(Path("work/references.json"),
+                                                io.BytesIO(json.dumps(refs, indent=1, ensure_ascii=False).encode()))
                 except Exception as exc:
-                    ctx.emit("warning", f"could not seed sandbox datapoints: {exc}")
+                    ctx.emit("warning", f"could not seed sandbox references: {exc}")
             agent = build_illustrator_agent(services, sandbox)
             try:
                 selection = await run_agent(
-                    ctx, agent, _input(services, case_id, version, report, standard, feedback),
+                    ctx, agent, _input(services, case_id, version, report, requests or [], standard, feedback,
+                                       previous),
                     max_turns=services.settings.workflow.illustrator_max_turns,
                     sandbox_config=sandbox.run_config() if sandbox is not None else None,
                     salvage_turns=0,
@@ -189,4 +201,4 @@ async def run_illustration(services, case_id: str, version: int, report: FinalRe
              "created": len(store.list_figures(case_id, report_version=version)),
              "selected": len(selected)}
     ctx.emit("figures", f"figures for v{version}: {stats}", stats)
-    return stats
+    return {"stats": stats, "figures": selected}

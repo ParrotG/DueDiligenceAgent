@@ -10,37 +10,36 @@ from ..storage.store import CaseStatus as S
 from ..workflow.orchestrator import ACTIONS
 
 STAGE_ORDER = [
-    ("briefing", "Brief", (S.NEW, S.BRIEFING, S.AWAIT_BRIEF)),
-    ("planning", "Plan", (S.PLANNING, S.AWAIT_PLAN)),
-    ("research", "Research", (S.RESEARCHING,)),
-    ("verifying", "Verify", (S.VERIFYING,)),
-    ("synthesizing", "Write", (S.SYNTHESIZING,)),
-    ("illustrating", "Illustrate", (S.ILLUSTRATING,)),
+    ("clarifying", "Scope", (S.NEW, S.CLARIFYING, S.AWAIT_SCOPE)),
+    ("investigating", "Investigate", (S.INVESTIGATING, S.AWAIT_BUDGET)),
+    ("synthesizing", "Write", (S.SYNTHESIZING, S.ILLUSTRATING)),
     ("publishing", "Publish", (S.PUBLISHING,)),
     ("review", "Review", (S.AWAIT_REVIEW,)),
     ("done", "Done", (S.DONE,)),
 ]
+WAITING_STATUSES = (S.AWAIT_SCOPE, S.AWAIT_BUDGET, S.AWAIT_REVIEW)
 
 INTERRUPT_MESSAGES = {
-    "confirm_brief": "Confirm the research brief (who exactly is being investigated) or ask for a revision.",
-    "approve_plan": "Approve the research plan, edit or drop tasks, or ask for a revision.",
-    "review_report": "Review the report: accept it, request a revision (annotations), redo figures, "
-                     "add research or return to the brief.",
+    "confirm_scope": "Agree on the investigation: check who is investigated, select, edit or add questions, "
+                     "or reply to the clarify agent.",
+    "budget": "The investigation reached its reference token budget: continue with more budget, or write the "
+              "report from what has been found.",
+    "review_report": "Review the report: accept it, request a revision (annotations), redo figures or ask for "
+                     "more research.",
 }
 
 _TEXT = {"type": "string"}
 RESPONSE_SCHEMAS: dict[str, dict[str, Any]] = {
-    "confirm_brief": {
+    "confirm_scope": {
         "type": "object", "required": ["action"],
-        "properties": {"action": {"enum": ACTIONS["confirm_brief"]}, "notes": _TEXT, "feedback": _TEXT,
-                       "brief": {"type": "object", "description": "Edited ResearchBrief (optional)"}},
+        "properties": {"action": {"enum": ACTIONS["confirm_scope"]}, "text": _TEXT, "notes": _TEXT,
+                       "purpose": _TEXT, "token_budget": {"type": "integer"},
+                       "questions": {"type": "array", "items": {"type": "object", "properties": {
+                           "question": _TEXT, "why": _TEXT}}, "description": "Selected / edited questions"}},
     },
-    "approve_plan": {
+    "budget": {
         "type": "object", "required": ["action"],
-        "properties": {"action": {"enum": ACTIONS["approve_plan"]}, "feedback": _TEXT,
-                       "drop_tasks": {"type": "array", "items": _TEXT},
-                       "tasks": {"type": "array", "items": {"type": "object"},
-                                 "description": "Edited task list (optional)"}},
+        "properties": {"action": {"enum": ACTIONS["budget"]}, "extra_tokens": {"type": "integer"}, "notes": _TEXT},
     },
     "review_report": {
         "type": "object", "required": ["action"],
@@ -78,8 +77,7 @@ def case_summary(services, runs, case: dict[str, Any]) -> dict[str, Any]:
         "id": case_id, "title": case["title"], "request": case["request"], "status": case["status"],
         "stage": stage_of(case["status"]), "created_at": case["created_at"], "updated_at": case["updated_at"],
         "total_tokens": case["total_tokens"], "running": runs.active(case_id), "pausing": runs.pausing(case_id),
-        "pending": pending["kind"] if pending and case["status"] in (S.AWAIT_BRIEF, S.AWAIT_PLAN, S.AWAIT_REVIEW)
-        else None,
+        "pending": pending["kind"] if pending and case["status"] in WAITING_STATUSES else None,
         "overall_risk": latest[1].overall_risk if latest else None,
         "report_version": latest[0] if latest else None,
         "report_status": latest[3] if latest else None,
@@ -95,15 +93,24 @@ def case_state(services, runs, case_id: str) -> dict[str, Any]:
     if case is None:
         return {"case_id": case_id, "missing": True}
     summary = case_summary(services, runs, case)
-    findings = store.list_findings(case_id)
-    by_status: dict[str, int] = {}
-    for f in findings:
-        by_status[f.status] = by_status.get(f.status, 0) + 1
-    tasks = [{"id": t["id"], "title": t["task"].title, "dimension": t["task"].dimension, "status": t["status"],
-              "priority": t["task"].priority} for t in store.list_tasks(case_id)]
+    meta = store.get_meta(case_id)
+
+    def by_status(items) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for it in items:
+            out[it.status] = out.get(it.status, 0) + 1
+        return out
+
+    questions = store.list_items(case_id, "question")
+    claims = store.list_items(case_id, "claim")
+    refs = store.list_references(case_id)
+    tasks = [{"id": t["id"], "question": t["task"].question, "status": t["status"], "refs": len(t["refs"]),
+              "follow_up_of": t["task"].follow_up_of} for t in store.list_tasks(case_id)]
+    user_questions = [u.model_dump() for u in store.list_items(case_id, "user_question", statuses=["open"])]
+    inv = meta.get("investigation") or {}
     pending = store.pending_interrupt(case_id)
     interrupt = None
-    if pending and case["status"] in (S.AWAIT_BRIEF, S.AWAIT_PLAN, S.AWAIT_REVIEW):
+    if pending and case["status"] in WAITING_STATUSES:
         interrupt = {"id": pending["id"], "kind": pending["kind"], "actions": ACTIONS[pending["kind"]],
                      "message": INTERRUPT_MESSAGES.get(pending["kind"], "")}
     stage = summary["stage"]
@@ -115,12 +122,17 @@ def case_state(services, runs, case_id: str) -> dict[str, Any]:
         "stages": [{"key": k, "label": label, "state": "done" if i < reached else ("current" if i == reached else "todo")}
                    for i, (k, label, _) in enumerate(STAGE_ORDER)],
         "counts": {
-            "sources": len(store.list_sources(case_id)), "evidence": len(store.list_evidence(case_id)),
-            "findings": len(findings), "findings_by_status": by_status,
-            "datapoints": len(store.list_datapoints(case_id)),
+            "sources": len(store.list_sources(case_id)), "references": len(refs),
+            "excerpts": sum(len(r.excerpts) for r in refs),
+            "questions": len(questions), "questions_by_status": by_status(questions),
+            "claims": len(claims), "claims_by_status": by_status(claims),
+            "reviews_open": len(store.list_items(case_id, "review", statuses=["open"])),
             "annotations_open": len(store.list_annotations(case_id, statuses=["open"])),
         },
+        "token_budget": int(meta.get("token_budget") or 0),
+        "round": int(inv.get("round") or 0),
         "tasks": tasks,
+        "user_questions": user_questions,
         "interrupt": interrupt,
         "last_outcome": runs.last_outcome.get(case_id),
     }

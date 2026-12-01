@@ -1,4 +1,4 @@
-"""REST endpoints: cases, evidence library, reports, annotations, files, system checks."""
+"""REST endpoints: cases, scope, investigation board, references, reports, annotations, files, system checks."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from ..report.html_builder import block_texts
 from ..schemas import AnnotationKind, AnnotationRecord
 from ..storage.store import CaseStatus as S
-from ..workflow.orchestrator import Orchestrator, OutOfScope
+from ..workflow.orchestrator import Orchestrator
 from .agui_workflow import event_row
 from .copilot import section_label
 from .runs import WAITING, Busy
@@ -65,10 +65,7 @@ async def list_cases(request: Request, archived: bool = False) -> list[dict[str,
 @router.post("/cases", status_code=201)
 async def create_case(body: NewCase, request: Request) -> dict[str, Any]:
     svc, runs = _svc(request), _runs(request)
-    try:
-        case_id = await Orchestrator(svc).start(body.request.strip())
-    except OutOfScope as exc:
-        raise HTTPException(422, {"message": str(exc), "decision": exc.decision.model_dump()}) from exc
+    case_id = await Orchestrator(svc).start(body.request.strip())
     svc.store.update_meta(case_id, options={"auto": body.auto})
     if body.start:
         runs.start(case_id)
@@ -171,52 +168,80 @@ async def usage(case_id: str, request: Request) -> dict[str, Any]:
             "by_agent": svc.store.usage_summary(case_id), "by_model": svc.store.models_used(case_id)}
 
 
-# ============================================================================ brief / plan / tasks
-@router.get("/cases/{case_id}/brief")
-async def brief(case_id: str, request: Request) -> dict[str, Any] | None:
+# ============================================================================ scope / board / tasks
+@router.get("/cases/{case_id}/scope")
+async def scope(case_id: str, request: Request) -> dict[str, Any] | None:
     _case(request, case_id)
-    row = _svc(request).store.latest_brief(case_id)
+    svc = _svc(request)
+    row = svc.store.latest_scope(case_id)
+    meta = svc.store.get_meta(case_id)
     if row is None:
-        return None
-    v, b, confirmed, notes = row
-    return {"version": v, "confirmed": confirmed, "notes": notes, "brief": b.model_dump()}
+        return {"version": 0, "confirmed": False, "scope": None, "conversation": meta.get("clarify") or []}
+    v, sc, confirmed = row
+    return {"version": v, "confirmed": confirmed, "scope": sc.model_dump(), "conversation": meta.get("clarify") or [],
+            "token_budget": int(meta.get("token_budget") or 0)}
 
 
-@router.get("/cases/{case_id}/plan")
-async def plan(case_id: str, request: Request) -> dict[str, Any] | None:
+@router.get("/cases/{case_id}/board")
+async def board(case_id: str, request: Request) -> dict[str, Any]:
     _case(request, case_id)
-    row = _svc(request).store.latest_plan(case_id)
-    if row is None:
-        return None
-    v, p, approved = row
-    return {"version": v, "approved": approved, "plan": p.model_dump()}
+    store = _svc(request).store
+    inv = store.get_meta(case_id).get("investigation") or {}
+    return {
+        "questions": [q.model_dump() for q in store.list_items(case_id, "question")],
+        "claims": [c.model_dump() for c in store.list_items(case_id, "claim")],
+        "reviews": [v.model_dump() for v in store.list_items(case_id, "review")],
+        "user_questions": [u.model_dump() for u in store.list_items(case_id, "user_question")],
+        "plan": inv.get("plan", ""), "round": int(inv.get("round") or 0),
+    }
+
+
+class UserAnswer(BaseModel):
+    answer: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/cases/{case_id}/user_questions/{item_id}")
+async def answer_user_question(case_id: str, item_id: str, body: UserAnswer, request: Request) -> dict[str, Any]:
+    """Answer a non-blocking question of the reviewer; the supervisor gets it in its next round."""
+    from ..schemas import UserQuestionRecord
+    from ..storage.store import utcnow
+    from ..workflow.investigation import Investigation
+
+    svc = _svc(request)
+    _case(request, case_id)
+    item = svc.store.get_item(case_id, item_id)
+    if not isinstance(item, UserQuestionRecord):
+        raise HTTPException(404, f"unknown question {item_id}")
+    if item.status != "open":
+        raise HTTPException(409, f"{item_id} is already {item.status}")
+    item.answer, item.status, item.answered_at = body.answer.strip(), "answered", utcnow()
+    svc.store.save_item(case_id, "user_question", item)
+    Investigation(svc, case_id, emit=lambda *a, **k: None).add_news(
+        f"The user answered {item.id} ({item.question}): {item.answer}")
+    svc.events.emit(case_id, "user_question", f"{item.id} answered: {item.answer[:160]}", agent="web",
+                    data={"item": item.id, "answered": True})
+    return item.model_dump()
 
 
 @router.get("/cases/{case_id}/tasks")
 async def tasks(case_id: str, request: Request) -> list[dict[str, Any]]:
     _case(request, case_id)
-    svc = _svc(request)
-    findings = svc.store.list_findings(case_id)
     out = []
-    for t in svc.store.list_tasks(case_id):
+    for t in _svc(request).store.list_tasks(case_id):
         row = {k: v for k, v in t.items() if k not in ("task", "result", "data")}
         row["task"] = t["task"].model_dump()
         row["result"] = t["result"].model_dump() if t.get("result") is not None else None
-        row["findings"] = sum(1 for f in findings if f.task_id == t["id"])
         out.append(row)
     return out
 
 
-# ============================================================================ evidence library
+# ============================================================================ library & references
 @router.get("/cases/{case_id}/sources")
 async def sources(case_id: str, request: Request) -> list[dict[str, Any]]:
     _case(request, case_id)
     svc = _svc(request)
-    counts: dict[str, int] = {}
-    for ev in svc.store.list_evidence(case_id):
-        counts[ev.source_id] = counts.get(ev.source_id, 0) + 1
-    return [{**s.model_dump(exclude={"path"}), "evidence_count": counts.get(s.id, 0)}
-            for s in svc.store.list_sources(case_id)]
+    by_source = {r.source_id: r.n for r in svc.store.list_references(case_id)}
+    return [{**s.model_dump(exclude={"path"}), "ref": by_source.get(s.id)} for s in svc.store.list_sources(case_id)]
 
 
 @router.get("/cases/{case_id}/sources/{source_id}/text", response_class=PlainTextResponse)
@@ -228,42 +253,29 @@ async def source_text(case_id: str, source_id: str, request: Request) -> str:
         raise HTTPException(404, f"no archived text for {source_id}") from exc
 
 
-@router.get("/cases/{case_id}/evidence")
-async def evidence(case_id: str, request: Request) -> list[dict[str, Any]]:
+def _reference_row(svc, ref, src) -> dict[str, Any]:
+    from .. import references as R
+
+    return {**ref.model_dump(), "source": src.model_dump(exclude={"path"}) if src else None,
+            "apa": R.apa(src) if src else "", "reliability": R.reliability(ref)}
+
+
+@router.get("/cases/{case_id}/references")
+async def references(case_id: str, request: Request) -> list[dict[str, Any]]:
     _case(request, case_id)
-    return [e.model_dump() for e in _svc(request).store.list_evidence(case_id)]
-
-
-@router.get("/cases/{case_id}/findings")
-async def findings(case_id: str, request: Request) -> list[dict[str, Any]]:
-    _case(request, case_id)
-    return [f.model_dump() for f in _svc(request).store.list_findings(case_id)]
-
-
-class FindingVerdict(BaseModel):
-    status: Literal["supported", "partial", "unsupported", "contradicted"]
-    note: str = ""
-
-
-@router.patch("/cases/{case_id}/findings/{finding_id}")
-async def judge_finding(case_id: str, finding_id: str, body: FindingVerdict, request: Request) -> dict[str, Any]:
     svc = _svc(request)
-    _case(request, case_id)
-    f = next((x for x in svc.store.list_findings(case_id) if x.id == finding_id), None)
-    if f is None:
-        raise HTTPException(404, f"unknown finding {finding_id}")
-    note = f"Reviewer: {body.status}" + (f" – {body.note.strip()}" if body.note.strip() else "")
-    svc.store.update_finding(case_id, finding_id, status=body.status,
-                             verifier_note=(f.verifier_note + " | " if f.verifier_note else "") + note)
-    svc.events.emit(case_id, "human", f"{finding_id} marked {body.status} by the reviewer", agent="web",
-                    data={"finding_id": finding_id, "status": body.status, "note": body.note})
-    return next(x for x in svc.store.list_findings(case_id) if x.id == finding_id).model_dump()
+    sources = {s.id: s for s in svc.store.list_sources(case_id)}
+    return [_reference_row(svc, r, sources.get(r.source_id)) for r in svc.store.list_references(case_id)]
 
 
-@router.get("/cases/{case_id}/datapoints")
-async def datapoints(case_id: str, request: Request) -> list[dict[str, Any]]:
+@router.get("/cases/{case_id}/references/{n}")
+async def reference(case_id: str, n: int, request: Request) -> dict[str, Any]:
     _case(request, case_id)
-    return [d.model_dump() for d in _svc(request).store.list_datapoints(case_id)]
+    svc = _svc(request)
+    ref = svc.store.get_reference(case_id, n)
+    if ref is None:
+        raise HTTPException(404, f"unknown reference [{n}]")
+    return _reference_row(svc, ref, svc.store.get_source(case_id, ref.source_id))
 
 
 @router.get("/cases/{case_id}/figures")

@@ -6,17 +6,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from ..roles.synthesizer import cited_ids
-from ..schemas import (
-    AssetRecord,
-    DatapointRecord,
-    EvidenceRecord,
-    FigureRecord,
-    FinalReport,
-    FindingRecord,
-    ResearchBrief,
-    SourceRecord,
-)
+from ..schemas import AssetRecord, CaseScope, FigureRecord, FinalReport, QuestionRecord, ReferenceRecord, SourceRecord
+from .citations import report_citations
 
 
 @dataclass
@@ -25,57 +16,34 @@ class ReportBundle:
     version: int
     status: str                          # draft | accepted
     report: FinalReport
-    brief: ResearchBrief | None
+    scope: CaseScope | None
     case_dir: Path
-    findings: dict[str, FindingRecord]
-    evidence: dict[str, EvidenceRecord]
+    references: dict[int, ReferenceRecord]
     sources: dict[str, SourceRecord]
-    datapoints: dict[str, DatapointRecord]
     figures: list[FigureRecord]          # selected figures, reading order
     assets: dict[str, AssetRecord]
+    questions: list[QuestionRecord] = field(default_factory=list)
     models: list[dict] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)
     organisation: str = "DiligenceBrief"
     generated: str = field(default_factory=lambda: date.today().isoformat())
+    _order: list[int] | None = None
 
-    # ------------------------------------------------------------- derived
-    def cited_findings(self) -> list[FindingRecord]:
-        ids = cited_ids(self.report)
-        for fig in self.figures:
-            ids.extend(f for f in fig.finding_ids if f not in ids)
-        return [self.findings[i] for i in ids if i in self.findings]
+    # ------------------------------------------------------------- citations
+    def citation_order(self) -> list[int]:
+        """Case reference numbers in order of first citation (display number = index + 1)."""
+        if self._order is None:
+            self._order = [n for n in report_citations(self.report, self.figures) if n in self.references]
+        return self._order
 
-    def used_sources(self) -> list[SourceRecord]:
-        order: list[str] = []
-        for f in self.cited_findings():
-            for eid in f.evidence_ids:
-                ev = self.evidence.get(eid)
-                if ev and ev.source_id not in order:
-                    order.append(ev.source_id)
-        for fig in self.figures:
-            for sid in self.figure_source_ids(fig):
-                if sid not in order:
-                    order.append(sid)
-        return [self.sources[s] for s in order if s in self.sources]
+    def mapping(self) -> dict[int, int]:
+        return {n: i for i, n in enumerate(self.citation_order(), 1)}
 
-    def figure_source_ids(self, fig: FigureRecord) -> list[str]:
-        ids = list(fig.source_ids)
-        for did in fig.datapoint_ids:
-            dp = self.datapoints.get(did)
-            ev = self.evidence.get(dp.evidence_id) if dp else None
-            if ev and ev.source_id not in ids:
-                ids.append(ev.source_id)
-        for fid in fig.finding_ids:
-            f = self.findings.get(fid)
-            for eid in (f.evidence_ids if f else []):
-                ev = self.evidence.get(eid)
-                if ev and ev.source_id not in ids:
-                    ids.append(ev.source_id)
-        asset = self.assets.get(fig.asset_id)
-        if asset and asset.source_id and asset.source_id not in ids:
-            ids.append(asset.source_id)
-        return ids
+    def cited(self) -> list[tuple[int, ReferenceRecord, SourceRecord | None]]:
+        return [(i, self.references[n], self.sources.get(self.references[n].source_id))
+                for i, n in enumerate(self.citation_order(), 1)]
 
+    # ------------------------------------------------------------- figures
     def figures_for(self, section: str) -> list[FigureRecord]:
         key = section.strip().lower()
         return [f for f in self.figures if f.section.strip().lower() == key]
@@ -88,20 +56,14 @@ class ReportBundle:
         asset = self.assets.get(fig.asset_id)
         if asset is not None:
             return asset.attribution or f"{asset.title}, {asset.license}"
-        srcs = self.figure_source_ids(fig)
-        if fig.kind == "evidence_excerpt" and srcs and (src := self.sources.get(srcs[0])):
-            return f"excerpt of archived source {src.id} ({src.site}), accessed {src.fetched_at[:10]}"
-
-        def short(ids: list[str], n: int = 6) -> str:
-            return ", ".join(ids[:n]) + (f" and {len(ids) - n} more (Appendix C)" if len(ids) > n else "")
-
+        mapping = self.mapping()
+        nums = sorted({mapping[n] for n in fig.refs if n in mapping})
+        if fig.kind == "evidence_excerpt" and fig.refs and (ref := self.references.get(fig.refs[0])):
+            src = self.sources.get(ref.source_id)
+            when = f", accessed {src.fetched_at[:10]}" if src else ""
+            return f"excerpt of the archived copy of reference [{mapping.get(ref.n, '?')}]{when}"
         origin = "DiligenceBrief chart" if fig.origin != "sandbox" else "DiligenceBrief analysis (sandbox chart)"
-        parts = [origin]
-        if refs := (fig.datapoint_ids or fig.finding_ids):
-            parts.append(f"data {short(refs)}")
-        if srcs:
-            parts.append("sources " + short(srcs))
-        return "; ".join(parts)
+        return origin + (f"; data from references {', '.join(f'[{n}]' for n in nums)}" if nums else "")
 
 
 def load_bundle(services, case_id: str, version: int | None = None) -> ReportBundle:
@@ -110,28 +72,27 @@ def load_bundle(services, case_id: str, version: int | None = None) -> ReportBun
     if row is None:
         raise KeyError(f"no report for case {case_id}" + (f" version {version}" if version else ""))
     version, report, _, status = row
-    brief_row = store.latest_brief(case_id)
+    scope_row = store.latest_scope(case_id)
     figures = [f for f in store.list_figures(case_id, report_version=version, statuses=["selected"])]
     figures.sort(key=lambda f: (f.order, int(f.id[1:]) if f.id[1:].isdigit() else 0))
-    findings = {f.id: f for f in store.list_findings(case_id)}
+    refs = {r.n: r for r in store.list_references(case_id)}
+    sources = {s.id: s for s in store.list_sources(case_id)}
+    questions = store.list_items(case_id, "question")
     return ReportBundle(
         case_id=case_id, version=version, status=status, report=report,
-        brief=brief_row[1] if brief_row else None, case_dir=services.settings.case_dir(case_id),
-        findings=findings,
-        evidence={e.id: e for e in store.list_evidence(case_id)},
-        sources={s.id: s for s in store.list_sources(case_id)},
-        datapoints={d.id: d for d in store.list_datapoints(case_id)},
-        figures=figures,
+        scope=scope_row[1] if scope_row else None, case_dir=services.settings.case_dir(case_id),
+        references=refs, sources=sources, figures=figures,
         assets={a.id: a for a in store.list_assets(case_id)},
+        questions=questions,
         models=store.models_used(case_id),
         counts={
-            "sources": len(store.list_sources(case_id)),
-            "evidence": len(store.list_evidence(case_id)),
-            "findings": len(findings),
-            "supported": sum(f.status == "supported" for f in findings.values()),
-            "partial": sum(f.status == "partial" for f in findings.values()),
-            "rejected": sum(f.status in ("unsupported", "contradicted") for f in findings.values()),
+            "sources": len(sources),
+            "references": len(refs),
+            "excerpts": sum(len(r.excerpts) for r in refs.values()),
             "tasks": len(store.list_tasks(case_id)),
+            "questions": len(questions),
+            "claims": len(store.list_items(case_id, "claim")),
+            "reviews": len(store.list_items(case_id, "review")),
         },
         organisation=services.settings.report.organisation,
     )

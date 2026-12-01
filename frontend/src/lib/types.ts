@@ -2,7 +2,7 @@
 
 export type Level = "high" | "medium" | "low";
 export type OverallRisk = "high" | "elevated" | "moderate" | "low" | "insufficient_information";
-export type InterruptKind = "confirm_brief" | "approve_plan" | "review_report";
+export type InterruptKind = "confirm_scope" | "budget" | "review_report";
 
 export interface CaseSummary {
   id: string;
@@ -31,10 +31,10 @@ export interface StageInfo {
 
 export interface TaskInfo {
   id: string;
-  title: string;
-  dimension: string;
+  question: string;
   status: string;
-  priority: Level;
+  refs: number;
+  follow_up_of: string;
 }
 
 export interface CaseState extends CaseSummary {
@@ -43,13 +43,19 @@ export interface CaseState extends CaseSummary {
   stages: StageInfo[];
   counts: {
     sources: number;
-    evidence: number;
-    findings: number;
-    findings_by_status: Record<string, number>;
-    datapoints: number;
+    references: number;
+    excerpts: number;
+    questions: number;
+    questions_by_status: Record<string, number>;
+    claims: number;
+    claims_by_status: Record<string, number>;
+    reviews_open: number;
     annotations_open: number;
   };
+  token_budget: number;
+  round: number;
   tasks: TaskInfo[];
+  user_questions: UserQuestion[];
   interrupt: { id: number; kind: InterruptKind; actions: string[]; message: string } | null;
   last_outcome: { type: string; message?: string } | null;
 }
@@ -75,7 +81,8 @@ export interface PendingInterrupt {
 
 export interface Alias { name: string; kind: string; note: string }
 export interface RelatedEntity { name: string; relation: string; detail: string }
-export interface ResearchBrief {
+export interface ScopeQuestion { id: string; question: string; why: string }
+export interface CaseScope {
   subject_name: string;
   entity_type: string;
   summary: string;
@@ -87,53 +94,91 @@ export interface ResearchBrief {
   aliases: Alias[];
   related_entities: RelatedEntity[];
   history: { date: string; event: string }[];
-  key_features: string[];
-  initial_red_flags: string[];
-  investigation_purpose: string;
-  focus_areas: string[];
-  proposed_topics: string[];
-  search_terms: string[];
+  purpose: string;
+  key_signals: string[];
+  questions: ScopeQuestion[];
   is_ambiguous: boolean;
   candidates: { name: string; description: string; distinguishing_facts: string }[];
-  clarifying_questions: string[];
   source_ids: string[];
 }
+export interface ChatTurn { role: "user" | "assistant"; text: string }
 
-export interface ResearchTask {
+// ------------------------------------------------------------------ investigation board
+export interface BoardQuestion {
   id: string;
-  title: string;
-  dimension: string;
   question: string;
-  rationale: string;
-  seed_queries: string[];
-  success_criteria: string;
-  priority: Level;
+  why: string;
+  origin: string;
+  status: "open" | "answered" | "partial" | "unverifiable" | "dropped";
+  answer: string;
+  confidence: string;
+  missing: string;
+  updated_by: string;
 }
 
-export interface ResearchPlan {
-  objective: string;
-  tasks: ResearchTask[];
-  out_of_scope: string[];
+export interface Claim {
+  id: string;
+  kind: "observation" | "hypothesis" | "conclusion";
+  statement: string;
+  reasoning: string;
+  support: number[];
+  counter: number[];
+  status: "open" | "supported" | "weakened" | "refuted" | "unverifiable";
+  confidence: string;
+  impact: string;
+  question_ids: string[];
+  created_by: string;
+}
+
+export interface Review {
+  id: string;
+  round: number;
+  target: string;
+  kind: string;
+  comment: string;
+  suggestion: string;
+  blocking: boolean;
+  status: "open" | "addressed" | "dismissed";
+  response: string;
+}
+
+export interface UserQuestion {
+  id: string;
+  question: string;
+  default_assumption: string;
+  answer: string;
+  status: "open" | "answered" | "withdrawn";
+  asked_by: string;
+  created_at: string;
+  answered_at: string;
+}
+
+export interface Board {
+  questions: BoardQuestion[];
+  claims: Claim[];
+  reviews: Review[];
+  user_questions: UserQuestion[];
+  plan: string;
+  round: number;
 }
 
 export interface TaskRow {
   id: string;
   status: string;
   error: string | null;
-  task: ResearchTask;
+  refs: number[];
+  task: { id: string; question: string; guidance: string; question_ids: string[]; claim_ids: string[]; follow_up_of: string };
   result: {
-    answer_summary: string;
-    finding_ids: string[];
-    gaps: string[];
-    resolved: boolean;
-    coverage_score: number;
-    evidence_quality: string;
-    rounds: number;
+    answer: string;
+    confidence: Level;
+    leads: { lead: string; why: string }[];
+    open_issues: string[];
+    queries_tried: string[];
   } | null;
-  findings: number;
   updated_at?: string;
 }
 
+// ------------------------------------------------------------------ library
 export interface Source {
   id: string;
   url: string;
@@ -145,43 +190,31 @@ export interface Source {
   method: string;
   tier: string;
   chars: number;
+  author: string;
+  pages: number;
+  links: number;
   added_by: string;
-  evidence_count: number;
+  ref: number | null;
 }
 
-export interface Evidence {
-  id: string;
+export interface Excerpt {
+  text: string;
+  kind: "quote" | "summary";
+  start: number | null;
+  end: number | null;
+  page: number | null;
+  note: string;
+  added_by: string;
+}
+
+export interface Reference {
+  n: number;
   source_id: string;
-  quote: string;
-  char_start: number | null;
-  char_end: number | null;
-  note: string;
-  task_id: string | null;
-  created_by: string;
-}
-
-export interface Finding {
-  id: string;
-  task_id: string;
-  statement: string;
-  kind: "fact" | "allegation" | "assessment";
-  significance: Level;
-  risk_flag: boolean;
-  confidence: Level;
-  evidence_ids: string[];
-  status: string;
-  verifier_note: string;
-}
-
-export interface Datapoint {
-  id: string;
-  metric: string;
-  value: number;
-  unit: string;
-  period: string;
-  entity: string;
-  evidence_id: string;
-  note: string;
+  excerpts: Excerpt[];
+  assessments: { text: string; reliability: string; primary: boolean | null; by: string; task_id: string }[];
+  source: Source | null;
+  apa: string;
+  reliability: string;
 }
 
 export interface Figure {
@@ -190,9 +223,7 @@ export interface Figure {
   title: string;
   caption: string;
   alt_text: string;
-  finding_ids: string[];
-  datapoint_ids: string[];
-  source_ids: string[];
+  refs: number[];
   asset_id: string;
   path: string;
   width: number;
