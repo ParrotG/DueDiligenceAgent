@@ -34,6 +34,32 @@ hyperlinks and S#.pdf original PDFs; a read-only copy of the case library) and `
 Use the sandbox only when computation helps; references must still be recorded with record_reference.
 """
 
+# Executed by the sandbox interpreter so the listing sees the agent's workspace.
+_LIST_FILES = """\
+import os
+import stat
+import sys
+
+def list_directory(path, depth):
+    with os.scandir(path) as entries:
+        for entry in entries:
+            if entry.name.startswith(".runs"):
+                continue
+            info = entry.stat(follow_symlinks=False)
+            kind = "f" if stat.S_ISREG(info.st_mode) else stat.filemode(info.st_mode)[0]
+            print(f"{kind} {info.st_size:10d}  {entry.path}")
+            if depth > 1 and stat.S_ISDIR(info.st_mode):
+                list_directory(entry.path, depth - 1)
+
+path, depth = sys.argv[1:]
+try:
+    mode = os.lstat(path).st_mode
+    if stat.S_ISDIR(mode) and not any(part.startswith(".runs") for part in path.split("/")):
+        list_directory(path, int(depth))
+except OSError as exc:
+    sys.exit(str(exc))
+"""
+
 
 def _truncate(text: str, limit: int) -> str:
     if len(text) <= limit:
@@ -49,6 +75,7 @@ def _is_library_path(path: str) -> bool:
 class WorkspaceTools(Capability):
     type: Literal["workspace_tools"] = "workspace_tools"
     library_dir: str = ""            # host path of the case library (for sync_library)
+    python_executable: str = "python3"
     exec_timeout_s: float = 60
     max_output_chars: int = 8000
 
@@ -59,6 +86,7 @@ class WorkspaceTools(Capability):
         if self.session is None:
             raise ValueError("WorkspaceTools capability is not bound to a SandboxSession")
         session = self.session
+        python = self.python_executable
         timeout_default = self.exec_timeout_s
         limit = self.max_output_chars
         library_dir = self.library_dir
@@ -80,7 +108,7 @@ class WorkspaceTools(Capability):
                 await session.mkdir("work/.runs", parents=True)
                 await session.write(Path(script), io.BytesIO(code.encode("utf-8")))
                 res = await session.exec(
-                    "python3", script, shell=False, timeout=min(float(timeout_s), timeout_default * 5)
+                    python, script, shell=False, timeout=min(float(timeout_s), timeout_default * 5)
                 )
             except Exception as exc:
                 return f"Execution failed: {type(exc).__name__}: {exc}"
@@ -145,8 +173,7 @@ class WorkspaceTools(Capability):
             depth = str(max(1, min(max_depth, 4)))
             try:
                 res = await session.exec(
-                    "find", path, "-mindepth", "1", "-maxdepth", depth, "-not", "-path", "*/.runs*",
-                    "-printf", "%y %10s  %p\n", shell=False, timeout=20,
+                    python, "-c", _LIST_FILES, path, depth, shell=False, timeout=20,
                 )
             except Exception as exc:
                 return f"Cannot list {path}: {type(exc).__name__}: {exc}"

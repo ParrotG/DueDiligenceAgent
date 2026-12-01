@@ -24,6 +24,8 @@ it and a warning event is emitted, so investigations never fail because of the s
 from __future__ import annotations
 
 import logging
+import sys
+import sysconfig
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -101,6 +103,10 @@ class SandboxProvider:
         self._client = None
 
     @property
+    def _local_macos(self) -> bool:
+        return self.settings.backend == "unix_local" and sys.platform == "darwin"
+
+    @property
     def enabled(self) -> bool:
         return self.settings.backend != "none"
 
@@ -151,6 +157,16 @@ class SandboxProvider:
         # A grant without host_path authorises the copy without bind-mounting anything.
         grants = (SandboxPathGrant(path=str(library_dir), read_only=True, description="case library"),)
         if self.settings.backend == "unix_local":
+            if self._local_macos:
+                # /usr/bin/python3 is an Xcode launcher. Use the running backend's Python
+                # installation and grant read-only access to its runtime dependencies.
+                runtime = [Path(sysconfig.get_path("stdlib"))]
+                libdir = sysconfig.get_config_var("LIBDIR")
+                library = sysconfig.get_config_var("LDLIBRARY")
+                if libdir and library and (Path(libdir) / library).is_file():
+                    runtime.append(Path(libdir) / library)
+                grants += tuple(SandboxPathGrant(path=str(p.resolve()), read_only=True,
+                                                description="Python runtime") for p in runtime)
             workspace_dir.mkdir(parents=True, exist_ok=True)
             return Manifest(root=str(workspace_dir.resolve()), entries=entries, extra_path_grants=grants)
         return Manifest(entries=entries, extra_path_grants=grants)  # /workspace inside the container
@@ -199,6 +215,7 @@ class SandboxProvider:
 
         capabilities = [
             Shell(),
-            WorkspaceTools(library_dir=str(library_dir.resolve()), exec_timeout_s=self.settings.exec_timeout_s),
+            WorkspaceTools(library_dir=str(library_dir.resolve()), exec_timeout_s=self.settings.exec_timeout_s,
+                           python_executable=str(Path(sys.executable).resolve()) if self._local_macos else "python3"),
         ]
         return SandboxAgent(capabilities=capabilities, **agent_kwargs)
