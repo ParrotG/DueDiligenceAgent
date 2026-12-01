@@ -14,7 +14,7 @@
 | Reason（意图分类/路由、任务分解） | clarify 代理与用户对话、提出可回答的问题；supervisor 的溯因推理（异常信号 → 解释 → 按决策影响排序 → 正反证据检验）；reviewer 检查推理、提出替代解释和遗漏 |
 | Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura（含超链接）/docling/Playwright 抓取、链接跟进、PDF 按页阅读与视觉看页、FTS5 文档库检索、参考文献记录、看板工具、独立 Docker 沙箱、Matplotlib/Graphviz 制图、证据截图、Wikimedia 图片、HTML 模板 + WeasyPrint 出版 |
 | Learn | （待开发）学习门控代理：从用户反馈/工作过程提炼 skill/preference，经人工审核后注入提示词 |
-| 人机协作 | 阻塞检查点只有两个：开始前确认调查范围（对话式），最后审阅报告；超出参考预算时请用户决定；reviewer 可非阻塞地提问，并给用户写进度说明 |
+| 人机协作 | 阻塞检查点只有两个：开始前确认调查范围（对话式），最后审阅报告；reviewer 可非阻塞地提问（显示在右栏），并给用户写进度说明 |
 | 负责任 AI | 引文校验、事实/指控/推断区分、来源评估（来源、独立性、一致性、时效）、来源分级、免责声明、网页内容视为不可信数据、沙箱隔离、实时 token 记录；图表数值须在所引参考文献中出现、防误导制图规则、图片许可证白名单与署名、默认排除人物图像、替代文本、AI 生成声明 |
 | Bonus | Agentic RAG（案件文档库 + 参考文献库）、可观测性（events/llm_runs/spans）、离线可复现测试、多模态视觉（图表审阅、PDF 看页、版面检查）、HTML/PDF 报告 |
 
@@ -49,8 +49,8 @@ CLI (Typer) ──────────────────────�
 状态定义见 `storage/store.py::CaseStatus`，流转逻辑见 `workflow/orchestrator.py`。
 
 ```
-new → clarifying → await_scope_confirmation ─confirm→ investigating ⇄ await_budget_decision
-          ▲               │reply                          │ finish        (continue / finish)
+new → clarifying → await_scope_confirmation ─confirm→ investigating（supervisor / 研究 / reviewer）
+          ▲               │reply                          │ finish
           └───────────────┘                               ▼
                                                    synthesizing（报告撰写 + illustrator 子代理）
                                                           ▼
@@ -62,10 +62,10 @@ new → clarifying → await_scope_confirmation ─confirm→ investigating ⇄ 
 ```
 
 - `Orchestrator.start(request)`：建案，把用户请求作为 clarify 对话的第一条消息（不再有 intake 路由，
-  越界请求由 clarify 代理在对话中说明），并写入参考预算 `meta.token_budget`。
+  越界请求由 clarify 代理在对话中说明）。
 - `Orchestrator.advance(case_id, response=None)`：一直运行到需要人工输入、`stop_after` 暂停或完成。
   每个阶段结果都已落库，因此任意时刻中断后可 `resume`。
-- `auto=True` 时自动通过所有检查点（预算检查点自动选 finish）；`config.toml [workflow]` 中 `confirm_scope/review_report` 可单独关闭。
+- `auto=True` 时自动通过所有检查点；`config.toml [workflow]` 中 `confirm_scope/review_report` 可单独关闭。
 - `stop_after ∈ {scope, investigation, report}` 用于分阶段调试。
 - `pause_check`：在阶段边界和每个 supervisor 回合之后调用，返回 True 时暂停（网页的“暂停”按钮）；正在运行的研究任务先跑完。
 - `requeue_tasks(case_id)`：把 failed / partial 的研究任务重新置为 pending，案件回到 investigating，supervisor 在新回合收到
@@ -77,12 +77,11 @@ new → clarifying → await_scope_confirmation ─confirm→ investigating ⇄ 
 ┌─► supervisor 回合（看板摘要 + 上一回合以来的新消息 + 自己留下的计划）
 │      工具：spawn_research / close_research / set_answer / add_question / record_claim / respond_review
 │      + 只读工具（search_references、read_reference、read_source、find_in_source、read_pdf_pages）
-│      输出 SupervisorTurn：summary、plan、next = wait | review | finish | budget
+│      输出 SupervisorTurn：summary、plan、next = wait | review | finish
 │   next=review/finish，或已完成 review_every_tasks 个任务 → reviewer（研究任务在后台继续）
 │      finish：reviewer ready，或没有未解决的 blocking 意见，或已被拦截 max_finish_reviews 次 → 结束
 │              否则把“先解决 blocking 意见”作为新消息，进入下一回合
-│   next=budget → 等正在运行的任务结束 → 预算检查点
-│   启动排队任务（max_parallel_research 个并行；超过预算后不再启动）
+│   启动排队任务（max_parallel_research 个并行）
 │   等任意一个任务完成 → 它的研究报告（回答、引用摘要、线索、未解决问题）成为下一回合的新消息
 └──────────────────────────────────────────────────────────────────────────────
 ```
@@ -90,8 +89,9 @@ new → clarifying → await_scope_confirmation ─confirm→ investigating ⇄ 
 - 状态（回合数、supervisor 的计划、尚未送达的新消息、距上次审查完成的任务数等）保存在 `meta.investigation`，
   中断后从原处继续；之前处于 running 的任务重新排队。
 - supervisor 每个回合都是全新的运行，只看看板摘要，计划靠 `plan` 字段跨回合传递，因此上下文不会随调查增长。
-- 预算：`budget_line()` 计算已用 token 与参考预算之比。达到 `budget_warning`（默认 80%）时摘要里提醒收尾；达到 100% 时
-  不再启动新任务，supervisor 可以设 `next="budget"` 请用户追加预算；没有任务可跑而还有排队任务时也会进入预算检查点。
+- Token 不设上限，只做监控和显示（早期版本的参考预算和预算检查点已删除：预算只能在回合之间检查，正在运行的研究任务
+  每个可用数十万 token，实际无法守住上限）。规模由 `max_research_tasks`（给 supervisor 的参考任务数）、`supervisor_max_rounds`
+  和各代理的回合/搜索/抓取上限控制。旧版本留下的 `await_budget_decision` 状态在 `advance()` 时自动回到 investigating。
 - 兜底：超过 `supervisor_max_rounds` 或连续 3 回合既无运行任务也不派发时直接结束调查。
 
 ### 3.2 HITL 协议（CLI 与 Web 共用）
@@ -100,12 +100,12 @@ new → clarifying → await_scope_confirmation ─confirm→ investigating ⇄ 
 
 | interrupt.kind | payload | response |
 |---|---|---|
-| `confirm_scope` | `version`, `scope`(CaseScope JSON), `markdown`, `conversation`（对话记录）, `token_budget` | `{"action":"reply","text":"…"}`（继续与 clarify 代理对话）或 `{"action":"confirm","questions":[{"question","why"}…],"purpose":"…","notes":"…","token_budget":N}`（questions 为勾选/编辑/新增后的最终问题；均可省略） |
-| `budget` | `usage`（用量说明）, `share`, `plan`（supervisor 的计划）, `open_questions`, `token_budget` | `{"action":"continue","extra_tokens":N,"notes":"…"}` 或 `{"action":"finish"}`（取消排队任务，直接写报告） |
-| `review_report` | `version`, `markdown`, `overall_risk`, `files`, `figures`, `layout_review` | `{"action":"accept"}` / `{"action":"revise","instructions":"…","annotation_ids":["N1"]}` / `{"action":"figures","feedback":"…"}` / `{"action":"research","questions":["…"]}` |
+| `confirm_scope` | `version`, `scope`(CaseScope JSON), `markdown`, `conversation`（对话记录） | `{"action":"reply","text":"…"}`（继续与 clarify 代理对话）或 `{"action":"confirm","questions":[{"question","why"}…],"purpose":"…","notes":"…"}`（questions 为勾选/编辑/新增后的最终问题；均可省略） |
+| `review_report` | `version`, `markdown`, `overall_risk`, `files`, `figures`, `layout_review`, `render_issues`（渲染检查剩余问题） | `{"action":"accept"}` / `{"action":"revise","instructions":"…","annotation_ids":["N1"]}` / `{"action":"figures","feedback":"…"}` / `{"action":"research","questions":["…"]}` |
 
 确认范围时：问题写入看板（Q1…，来源 `clarify` 或用户新增的 `user`），备注作为 supervisor 第一回合的新消息。
-reviewer 提出的非阻塞问题（U#）不是检查点：网页概览页或助手可随时回答（`POST /api/cases/{id}/user_questions/{U#}`），
+reviewer 提出的非阻塞问题（U#）不是检查点：显示在网页右栏检查点下方（与检查点统一放在右栏，标明“不阻塞”），
+可回答或“保留默认假设”，助手也可代答，（`POST /api/cases/{id}/user_questions/{U#}`），
 答案作为新消息送到 supervisor 的下一回合；未回答时按 reviewer 给出的默认假设继续。
 
 `revise` / `figures` 会带上批注（见 10.4）。interrupt 存于 `interrupts` 表（open/resolved，含 response），可审计。
@@ -120,7 +120,7 @@ reviewer 提出的非阻塞问题（U#）不是检查点：网页概览页或助
 | `reviewer.py` | reviewer | 看板摘要 + 已处理的意见 + 近期研究结果 → `ReviewerTurn`（进度说明、意见、已解决的 V#、ready） | 研究工具 + `ask_user` |
 | `synthesizer.py` | report_writer | 主体与目的、问题与答案、论断、未解决的审查意见、参考文献摘要(+修订指令和上一版) → `FinalReport`（先写 `storyline`） | search_references、read_reference、read_source、find_in_source、read_pdf_pages、`make_figures`（illustrator 子代理） |
 | `illustrator.py` | illustrator | 图表请求 + 章节标题 + 被引参考文献摘录 → `FigureSelection` | `roles/report_tools.py`：make_chart、inspect_figure、capture_screenshot、find/add_reference_image（启用沙箱时另有 register_sandbox_figure） |
-| `editor.py` | revision_editor | 报告块清单 + 批注 + 审阅意见 + 参考文献 → `ReportEditPlan`（route = edit / rewrite） | 无（单次调用） |
+| `editor.py` | revision_editor | 按渲染结果标注的报告块清单 + 渲染检查 + PDF 版式检查 + 批注 + 审阅意见 + 参考文献 → `ReportEditPlan`（route = edit / rewrite）；`fix_rendering` 修复渲染问题 | 无（每轮单次调用） |
 
 提示词集中在 `roles/prompts.py`：`PRINCIPLES`（所有角色共享：事实来自本案参考文献并以 [n] 引用；允许超出单一来源的结论，
 但依据和推理要可见）+ 角色流程；`build_instructions()` 负责拼接日期等动态上下文。
@@ -151,7 +151,7 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 
 - Token 只记录：`ToolEventHooks.on_llm_end` 在每次模型响应后把用量累加到 `cases.total_tokens`；
   `CaseStore.on_tokens` 回调由 `LiveHub.publish_tokens` 推送 AG-UI `STATE_DELTA`（JSON Patch `replace /total_tokens`），
-  网页实时更新。参考预算只作为 supervisor 的规划依据和预算检查点的触发条件，不会中断正在运行的代理。
+  网页实时更新。Token 不设上限。
   每次运行结束后另写一行 `llm_runs` 明细，按 agent 汇总显示在概览页。
 - 瞬时错误分两层处理：
   1. `llm.model_settings` 为所有角色设置 SDK 官方的 `ModelSettings.retry`（`ModelRetrySettings`：网络错误/超时、
@@ -172,7 +172,7 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 
 | 表 | 说明 |
 |---|---|
-| `cases` | 案件；`status`、`total_tokens`、`counters`（S/R/T/Q/C/V/U/G/N 编号）、`meta`（clarify 对话、`token_budget`、`investigation` 循环状态、修订说明等） |
+| `cases` | 案件；`status`、`total_tokens`、`counters`（S/R/T/Q/C/V/U/G/N 编号）、`meta`（clarify 对话、`investigation` 循环状态、修订说明、版式检查结果等） |
 | `scopes` / `reports` | 带版本号；`scopes.confirmed`、`reports.status` |
 | `tasks` | 研究任务（`ResearchTask`）、结果（`ResearchReport`）、本任务记录/扩展的参考文献编号、错误 |
 | `sources` + `source_fts` | 文档库元数据（含 author、PDF 页数、链接数）+ FTS5 全文索引 |
@@ -402,7 +402,7 @@ PDF 版面检查（`report.layout_review_pages`）。
 客户端可以在任意时刻连接（运行中途、刷新后），而 `@ag-ui/client` 会严格校验事件顺序（例如 CONTENT 之前必须有 START，
 RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为每个连接单独记录状态：
 连接时补发正在运行的 subagent 和阶段的开始事件；丢弃该连接没见过开始事件的窗口的后续事件；结束前为仍打开的窗口补发 END 事件。
-`frontend/scripts/agui-check.mjs` 用官方客户端（开启校验）跑完检查点（调查范围、预算、报告审阅）和一次助手审批，作为协议回归测试。
+`frontend/scripts/agui-check.mjs` 用官方客户端（开启校验）跑完检查点（调查范围、报告审阅）和一次助手审批，作为协议回归测试。
 
 ### 10.3 案件助手（官方集成）
 
@@ -430,6 +430,14 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
   - `rewrite`：修改影响全文（总体风险评级或主要结论、章节增删重组、全文语气/篇幅/语言）时，交给报告撰写代理重写
     （批注按 `[N#] 类型 at 块 (节标题) on "引文": 意见` 的格式附在修订指令后），之后照常重做图表。
     editor 调用失败或没有任何修改能成功应用时也回退到重写。
+- 报告正文支持的 Markdown 子集：段落、`- ` / `1. ` 列表、`### ` 小标题、`**粗体**`、`*斜体*`、引用 `[n]`、GFM 表格
+  （表头行、分隔行、每行一行）。表格是一个独立块（与段落共用 `sK.pN` 编号），渲染为 `table.grid.md`（纯数字列右对齐），
+  editor 修改表格时整块替换。早期版本曾把表格各行拼成一行存储（`| a | b | |---|---| | 1 | 2 |`），解析时会自动还原。
+- 渲染检查（`blocks.lint_report`，不调用模型）：找出读者会看到的原始 Markdown（段落中的 `|---|`、竖线分隔的单元格、`##`、
+  未配对的 `**`、Markdown 链接）、列数不一致或没有数据行的表格、空章节。报告撰写和 editor 局部修订之后都会运行
+  `roles/editor.py::fix_rendering`：把问题和按渲染结果标注的块清单（如 `(table, 5 rows x 4 columns)`）交给 editor，
+  应用修改后重新检查，最多 `workflow.render_fix_rounds` 轮（默认 2）；剩余问题记为 warning，并在报告审阅卡片中列出，
+  “Request revision” 可直接把它们交给 editor。用户发起修订时，editor 还会看到上一版 PDF 的视觉版式检查结果。
 - 块编号由 `report/blocks.py` 统一定义，HTML 渲染（`html_builder`）和 `apply_edits` 共用同一个 Markdown 分块函数，
   `risk.N` 按显示顺序（按严重程度稳定排序，unverified 排最后）对应。`research` 动作和任务重试带来新的研究结果，始终重写报告。
 - 新版本生成后，旧版本中已提交的批注出现在“Check in this version”中，由审阅者确认后标记为 resolved。
@@ -438,8 +446,8 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 ### 10.5 运行时设置
 
 - 优先级：初始化参数 > 环境变量 > `.env.local` > `data/settings.override.toml`（网页写入）> `config.toml` > 代码默认值。
-- 只有白名单内的非敏感字段可以在网页上修改（`settings_api.FIELDS`）：模型与思考强度（含各角色）、视觉、检查点开关、参考预算、
-  并行研究数、supervisor 回合上限、审查频率、轻量修订开关、各角色回合数、检索与 PDF 引擎、报告、沙箱、助手回合数。
+- 只有白名单内的非敏感字段可以在网页上修改（`settings_api.FIELDS`）：模型与思考强度（含各角色）、视觉、检查点开关、
+  并行研究数、supervisor 回合上限、审查频率、轻量修订开关、渲染修复轮数、各角色回合数、检索与 PDF 引擎、报告、沙箱、助手回合数。
   API key 在网页上不可读也不可写，只显示“已配置/缺失”。
 - 保存前先校验（构造 `Settings()`，失败时回滚文件）；保存后调用 `Services.reconfigure` 立即生效。有案件正在运行时拒绝修改（409）。
 
@@ -450,10 +458,11 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 | `lib/live.ts` | 工作流连接：`HttpAgent` 附着、reducer（把 AG-UI 事件整理成 subagent 卡片、事件列表、状态）、断线重连、空闲时轮询、`resumeCheckpoint` |
 | `lib/store.ts` | zustand：当前案件、标签页、选中内容（focus，同时作为助手上下文）、实时状态 |
 | `components/layout/*` | 顶栏（状态、实时 token 用量、暂停/取消/继续）、左栏（案件与报告下载）、主栏标签、右栏 |
-| `components/interrupts/CheckpointCard.tsx` | 三种检查点：调查范围（与 clarify 代理的对话、主体概况、问题勾选/编辑/新增、目的、预算）、预算决定、报告审阅的各个动作 |
+| `components/interrupts/CheckpointCard.tsx` | 两种检查点：调查范围（与 clarify 代理的对话、主体概况、问题勾选/编辑/新增、目的）、报告审阅的各个动作（含渲染检查剩余问题） |
+| `components/interrupts/AgentQuestionsCard.tsx` | 代理提给用户的非阻塞问题（右栏，检查点下方）：回答或保留默认假设 |
 | `components/CiteText.tsx` | 把文字中的 `[n]` 渲染成可点击的引用（打开参考文献抽屉） |
 | `components/CopilotPanel.tsx` | 助手对话、工具调用展开、审批卡片 |
-| `views/*` | 概览（问题/论断/参考文献统计、预算进度、进度说明、代理提给用户的问题）、过程（agent 卡片 / 事件日志）、看板（问题与答案、论断、审查意见、研究任务）、参考文献（+ 抽屉：APA、摘录、评估、原文高亮）、图表、报告审阅、版本对比 |
+| `views/*` | 概览（问题/论断/参考文献统计、token 用量、进度说明）、过程（agent 卡片 / 事件日志）、看板（问题与答案、论断、审查意见、研究任务）、参考文献（+ 抽屉：APA、摘录、评估、原文高亮）、图表、报告审阅、版本对比 |
 
 ## 11. 配置
 
@@ -466,9 +475,9 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
   - `structured_output`：`json_schema` 使用原生 `response_format=json_schema`；`json_object` / `prompt` 把 JSON Schema 写进提示词，由 `run_agent` 本地解析和校验，失败时把错误发回模型重写，最多 2 次（DeepSeek 等不支持 json_schema 的服务用这两种）。
   - `reasoning_effort` 与 `[llm.role_reasoning_effort]`：思考强度，取值 none/minimal/low/medium/high/xhigh/max，`""` 表示不发送该参数（使用服务端默认）。Chat Completions 下作为 `reasoning_effort` 发送，Responses 下作为 `reasoning.effort` 发送。角色级设置优先于全局设置。实现在 `llm.model_settings(settings, role)`。
   - `[llm.extra_body]`：厂商特有字段，原样合并进请求体，例如思考开关。
-- `[workflow]`：检查点开关（`confirm_scope`、`review_report`）、`token_budget`（每个案件的参考预算，0 = 不设）、`budget_warning`、
+- `[workflow]`：检查点开关（`confirm_scope`、`review_report`）、
   `max_parallel_research`、`max_research_tasks`（给 supervisor 的参考值）、`supervisor_max_turns`（每回合工具调用数）、
-  `supervisor_max_rounds`、`review_every_tasks`、`max_finish_reviews`、各角色 `max_turns`、`salvage_turns`、`light_revisions`、
+  `supervisor_max_rounds`、`review_every_tasks`、`max_finish_reviews`、各角色 `max_turns`、`salvage_turns`、`light_revisions`、`render_fix_rounds`、
   `search_budget`/`fetch_budget`（按角色设置单次运行的工具预算）、`report_language`。
 - `[fetch]`：`pdf_engine`（docling / pypdf）、`max_pdf_bytes`、`max_pdf_pages`、`max_pdf_chars`、`max_links`，其余见文件内注释。
 - `[llm.vision]`：见 9.4；`[report]`：输出格式（md/html/pdf）、纸张大小、是否运行 illustrator、图表/证据图/参考图/沙箱自由制图数量上限、许可证白名单、版面检查页数。
@@ -490,9 +499,9 @@ cd backend && uv run pytest -q
   → reviewer 第一次以 blocking 意见拦截（并非阻塞地问用户一个问题）、第二次放行 → 报告撰写代理调用 make_figures → illustrator
   画时间线。刻意构造的边界情况：改写过的引文被拒绝；论断中不存在的参考文献编号被丢弃；报告中的虚假引用 `[999]` 被删除。
 - `test_workflow.py`：自动全流程（范围、看板、参考文献、审查拦截、进度说明、非阻塞问题、APA 列表、子代理配图、token 记录）、
-  HITL 全流程（回复 clarify、勾选/新增问题和预算、补充研究、局部修订走 editor 且沿用图表、全文修订、接受）、预算检查点（继续/直接写报告）、
+  HITL 全流程（回复 clarify、勾选/新增问题、补充研究、局部修订走 editor 且沿用图表、全文修订、接受）、旧版预算状态自动续跑、
   `stop_after` 与 `resume`。
-- `test_revision.py`：块解析往返一致、`apply_edits`、断线后从已完成步骤续跑（token 按响应实时累加）、关闭续跑时直接失败、
+- `test_revision.py`：块解析往返一致、表格块与折叠表格还原、渲染检查、HTML 表格、editor 渲染修复循环、`apply_edits`、断线后从已完成步骤续跑（token 按响应实时累加）、关闭续跑时直接失败、
   研究代理在记录参考文献后崩溃时保留结果（partial）并可重试。
 - `test_runner.py`：所有 `output_type` 和工具（含看板工具、make_figures）schema 都兼容 strict JSON schema；max_turns 兜底；
   JSON 修复；补救阶段禁用搜索并提醒记录参考文献。

@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field
 
 from ..report.html_builder import block_texts
 from ..schemas import AnnotationKind, AnnotationRecord
-from ..storage.store import CaseStatus as S
 from ..workflow.orchestrator import Orchestrator
 from .agui_workflow import event_row
 from .copilot import section_label
@@ -178,8 +177,7 @@ async def scope(case_id: str, request: Request) -> dict[str, Any] | None:
     if row is None:
         return {"version": 0, "confirmed": False, "scope": None, "conversation": meta.get("clarify") or []}
     v, sc, confirmed = row
-    return {"version": v, "confirmed": confirmed, "scope": sc.model_dump(), "conversation": meta.get("clarify") or [],
-            "token_budget": int(meta.get("token_budget") or 0)}
+    return {"version": v, "confirmed": confirmed, "scope": sc.model_dump(), "conversation": meta.get("clarify") or []}
 
 
 @router.get("/cases/{case_id}/board")

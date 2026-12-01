@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 from . import references as R
-from .report.blocks import risk_order
+from .report.blocks import parse_markdown, render_markdown, risk_order
 from .report.citations import renumber, report_citations
 from .schemas import CaseScope, FinalReport
 from .storage.store import CaseStore
@@ -57,7 +57,10 @@ def render_report(store: CaseStore, case_id: str, report: FinalReport, version: 
     out: list[str] = [f"# {report.title}", ""]
     meta = f"**Subject:** {report.subject} · **Overall risk:** {RISK_LABEL.get(report.overall_risk, report.overall_risk)}"
     meta += f" · **Case:** `{case_id}`" + (f" v{version}" if version else "") + f" · **Date:** {date.today().isoformat()}"
-    out += [meta, "", DISCLAIMER, "", "## Executive summary", "", cite(report.executive_summary), ""]
+    def body(text: str) -> str:  # normalised: tables of earlier versions are rebuilt
+        return cite(render_markdown(parse_markdown(text)))
+
+    out += [meta, "", DISCLAIMER, "", "## Executive summary", "", body(report.executive_summary), ""]
     out += figs("executive_summary")
 
     if report.key_risks:
@@ -69,7 +72,7 @@ def render_report(store: CaseStore, case_id: str, report: FinalReport, version: 
     out += figs("key_risks")
 
     for s in report.sections:
-        out += [f"## {s.heading}", "", cite(s.body), ""]
+        out += [f"## {s.heading}", "", body(s.body), ""]
         out += figs(s.heading)
 
     timeline_figs = figs("timeline")

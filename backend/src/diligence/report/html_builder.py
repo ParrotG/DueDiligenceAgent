@@ -20,7 +20,7 @@ from markupsafe import Markup, escape
 
 from .. import references as R
 from . import icons, style
-from .blocks import heading_text, parse_markdown, risk_order
+from .blocks import heading_text, parse_markdown, risk_order, split_row, table_rows
 from .bundle import ReportBundle
 from .citations import CITE, parse_group
 
@@ -78,11 +78,33 @@ class _Renderer:
                 out.append(str(escape(token)))
         return Markup("".join(out))
 
+    def table(self, text: str, block_id: str) -> str:
+        header, rows = table_rows(text)
+        delim = split_row(text.strip().splitlines()[1])
+        align = ["num" if d.endswith(":") and not d.startswith(":") else "" for d in delim] + [""] * len(header)
+        numeric = re.compile(r"^[\s(–—-]*[-+]?[$€£¥]?\s?\d[\d,.\s]*%?\)?(?:\s*\[[\d,\s–-]+\])?$")
+        for c in range(len(header)):  # right-align columns that hold numbers only
+            vals = [r[c] for r in rows if r[c].strip()]
+            if vals and all(numeric.match(v) for v in vals):
+                align[c] = "num"
+
+        def cell(tag: str, c: int, v: str) -> str:
+            cls = f' class="{align[c]}"' if align[c] else ""
+            return f"<{tag}{cls}>{self.rich(v)}</{tag}>"
+
+        head = "".join(cell("th", c, v) for c, v in enumerate(header))
+        body = "".join("<tr>" + "".join(cell("td", c, v) for c, v in enumerate(r)) + "</tr>" for r in rows)
+        return (f'<table class="grid md" data-block="{block_id}"><thead><tr>{head}</tr></thead>'
+                f"<tbody>{body}</tbody></table>")
+
     def markdown(self, text: str, prefix: str) -> Markup:
-        """Paragraphs, lists and sub-headings; each unit gets ``data-block="<prefix>.p<n>"``
+        """Paragraphs, lists, tables and sub-headings; each unit gets ``data-block="<prefix>.p<n>"``
         (numbering shared with local edits, see :mod:`.blocks`)."""
         html: list[str] = []
         for block in parse_markdown(text):
+            if block.kind == "table":
+                html += [self.table(u.text, f"{prefix}.p{u.n}") for u in block.units]
+                continue
             if block.kind == "list":
                 tag = "ol" if block.units and block.units[0].marker[:1].isdigit() else "ul"
                 items = "".join(f'<li data-block="{prefix}.p{u.n}">{self.rich(u.text)}</li>' for u in block.units)

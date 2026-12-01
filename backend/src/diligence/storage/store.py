@@ -42,7 +42,6 @@ class CaseStatus:
     CLARIFYING = "clarifying"
     AWAIT_SCOPE = "await_scope_confirmation"
     INVESTIGATING = "investigating"
-    AWAIT_BUDGET = "await_budget_decision"
     SYNTHESIZING = "synthesizing"
     ILLUSTRATING = "illustrating"
     PUBLISHING = "publishing"

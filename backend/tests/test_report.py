@@ -5,9 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import io
 import json
-import zipfile
 
 import pytest
 from agents.tool_context import ToolContext

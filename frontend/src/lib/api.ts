@@ -39,8 +39,8 @@ export const api = {
   events: (id: string, after = 0) => req<CaseEvent[]>("GET", `${c(id)}/events?after=${after}&limit=5000`),
   interrupt: (id: string) => req<PendingInterrupt | null>("GET", `${c(id)}/interrupt`),
   usage: (id: string) => req<Usage>("GET", `${c(id)}/usage`),
-  scope: (id: string) => req<{ version: number; confirmed: boolean; scope: CaseScope | null; conversation: ChatTurn[];
-                                token_budget?: number }>("GET", `${c(id)}/scope`),
+  scope: (id: string) => req<{ version: number; confirmed: boolean; scope: CaseScope | null; conversation: ChatTurn[] }>(
+    "GET", `${c(id)}/scope`),
   board: (id: string) => req<Board>("GET", `${c(id)}/board`),
   answerUserQuestion: (id: string, qid: string, answer: string) =>
     req<UserQuestion>("POST", `${c(id)}/user_questions/${qid}`, { answer }),

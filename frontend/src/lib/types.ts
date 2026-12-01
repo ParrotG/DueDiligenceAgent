@@ -2,7 +2,7 @@
 
 export type Level = "high" | "medium" | "low";
 export type OverallRisk = "high" | "elevated" | "moderate" | "low" | "insufficient_information";
-export type InterruptKind = "confirm_scope" | "budget" | "review_report";
+export type InterruptKind = "confirm_scope" | "review_report";
 
 export interface CaseSummary {
   id: string;
@@ -16,6 +16,7 @@ export interface CaseSummary {
   running: boolean;
   pausing: boolean;
   pending: InterruptKind | null;
+  open_questions: number;          // non-blocking questions of the agents to the user
   overall_risk: OverallRisk | null;
   report_version: number | null;
   report_status: string | null;
@@ -52,7 +53,6 @@ export interface CaseState extends CaseSummary {
     reviews_open: number;
     annotations_open: number;
   };
-  token_budget: number;
   round: number;
   tasks: TaskInfo[];
   user_questions: UserQuestion[];

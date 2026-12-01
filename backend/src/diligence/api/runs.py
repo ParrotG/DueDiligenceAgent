@@ -17,7 +17,7 @@ from ..workflow.orchestrator import ACTIONS, Orchestrator, Outcome
 
 log = logging.getLogger(__name__)
 
-WAITING = {S.AWAIT_SCOPE: "confirm_scope", S.AWAIT_BUDGET: "budget", S.AWAIT_REVIEW: "review_report"}
+WAITING = {S.AWAIT_SCOPE: "confirm_scope", S.AWAIT_REVIEW: "review_report"}
 
 
 class Busy(RuntimeError):

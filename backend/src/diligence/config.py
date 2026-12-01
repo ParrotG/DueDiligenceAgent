@@ -168,10 +168,8 @@ class WorkflowSettings(BaseModel):
     confirm_scope: bool = True
     review_report: bool = True
     clarify_max_turns: int = 16
-    # Investigation: the supervisor plans against a reference token budget and asks the user
-    # before going beyond it. 0 = no reference budget.
-    token_budget: int = 8_000_000
-    budget_warning: float = 0.8
+    # Investigation. Token usage is monitored and shown, never limited; the loop is bounded by
+    # the round / task / per-agent turn and search caps below.
     max_parallel_research: int = 3
     max_research_tasks: int = 16        # reference for the supervisor, not a hard limit
     supervisor_max_turns: int = 16      # tool calls within one supervisor round
@@ -183,6 +181,7 @@ class WorkflowSettings(BaseModel):
     salvage_turns: int = 6
     synthesizer_max_turns: int = 14
     light_revisions: bool = True
+    render_fix_rounds: int = 2          # editor rounds fixing render-check problems (0 = report only)
     illustrator_max_turns: int = 24
     search_budget: dict[str, int] = Field(
         default_factory=lambda: {"clarify": 8, "researcher": 14, "reviewer": 6, "copilot": 3}

@@ -45,22 +45,6 @@ def scope_digest(scope: CaseScope) -> str:
     )
 
 
-def budget_line(services, case_id: str) -> tuple[str, float]:
-    store = services.store
-    used = int((store.get_case(case_id) or {}).get("total_tokens", 0))
-    budget = int(store.get_meta(case_id).get("token_budget") or services.settings.workflow.token_budget)
-    if budget <= 0:
-        return f"Tokens used so far: {used:,} (no reference budget).", 0.0
-    share = used / budget
-    warn = services.settings.workflow.budget_warning
-    note = ""
-    if share >= 1:
-        note = " BUDGET REACHED: no new research starts until the user decides; wrap up or set next=\"budget\"."
-    elif share >= warn:
-        note = " Past the warning level: finish only the most decision-relevant work."
-    return f"Tokens used: {used:,} of the reference budget {budget:,} ({share:.0%}).{note}", share
-
-
 def questions_block(questions: list[QuestionRecord], answer_chars: int = 600) -> str:
     lines = []
     for q in questions:
@@ -153,7 +137,6 @@ def board_digest(services, case_id: str, *, include_tasks: bool = True) -> str:
     parts.append("## Questions to the user\n" + user_block(store.list_items(case_id, "user_question")))
     n_refs = len(store.reference_numbers(case_id))
     parts.append(f"## References\n{n_refs} recorded (search_references / read_reference to consult them).")
-    parts.append("## Budget\n" + budget_line(services, case_id)[0])
     return "\n\n".join(parts)
 
 

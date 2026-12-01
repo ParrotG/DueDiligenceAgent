@@ -13,7 +13,8 @@ from agents.models.interface import Model, ModelProvider
 from agents.testing.model import assistant_message, function_call
 from agents.usage import Usage
 
-from diligence.report.blocks import apply_edits, markdown_units, parse_markdown, render_markdown, report_listing
+from diligence.report.blocks import (apply_edits, lint_report, markdown_units, parse_markdown, render_markdown,
+                                     report_listing)
 from diligence.roles.context import AgentContext
 from diligence.roles.runner import run_agent
 from diligence.roles.tools import RESEARCH_TOOLS
@@ -45,6 +46,55 @@ def test_markdown_round_trip_keeps_numbering():
     assert [u.n for u in units] == [1, 2, 3, 4, 5, 6, 7]
     again = markdown_units(render_markdown(parse_markdown(text)))
     assert [(u.n, u.text) for u in again] == [(u.n, u.text) for u in units]
+
+
+TABLE = "| RMB m | FY2022 | FY2023 |\n| --- | ---: | ---: |\n| Revenue | 13,293 | 24,903 [1] |\n| Stores | 8,214 | 16,248 |"
+
+
+def test_tables_are_blocks_and_collapsed_tables_are_recovered():
+    body = "Growth was strong [1].\n" + TABLE + "\n\nAfter."
+    blocks = parse_markdown(body)
+    assert [b.kind for b in blocks] == ["para", "table", "para"]
+    assert [u.n for b in blocks for u in b.units] == [1, 2, 3]
+    assert render_markdown(blocks) == "Growth was strong [1].\n\n" + TABLE + "\n\nAfter."
+    # earlier versions joined the rows of a table into one line; the parser rebuilds the table
+    collapsed = " ".join(TABLE.splitlines())
+    [table] = parse_markdown(collapsed)
+    assert table.kind == "table" and table.units[0].text.splitlines()[2] == "| Revenue | 13,293 | 24,903 [1] |"
+    # a table edit replaces the whole block and keeps its rows on separate lines
+    rep = _report()
+    rep.sections[0].body = body
+    res = apply_edits(rep, [_edit("s1.p2", text=TABLE.replace("8,214", "8,200"))], [], allowed_refs={1})
+    assert "| Stores | 8,200 | 16,248 |" in res.report.sections[0].body.splitlines()
+    assert lint_report(res.report) == []
+
+
+def test_render_check_finds_raw_markdown():
+    rep = _report()
+    rep.sections[0].body = "Figures: | Year | Revenue | |---|---| | 2022 | 10 | per the filing [1].\n\nSee **this."
+    problems = dict(lint_report(rep))
+    assert "table syntax" in problems["s1.p1"] and "unbalanced" in problems["s1.p2"]
+
+
+def test_html_renders_tables():
+    from diligence.report.html_builder import _Renderer, block_texts
+
+    r = _Renderer.__new__(_Renderer)
+    r.map = {1: 1}
+    html = str(r.markdown("Intro.\n\n" + TABLE, "s1"))
+    assert '<table class="grid md" data-block="s1.p2">' in html and '<th class="num">FY2022</th>' in html
+    assert "|" not in block_texts(html)["s1.p2"]
+
+
+async def test_editor_fixes_render_problems(services):
+    from diligence.roles.editor import fix_rendering
+
+    rep = _report()
+    rep.sections[0].body = "Revenue: | Year | Revenue | |---|---| | 2022 | 10 |\n\nOther."
+    events = []
+    out = await fix_rendering(services, "c-none", rep, [], emit=lambda k, m: events.append(k))
+    assert out.rounds == 1 and out.remaining == [] and "render_check" in events
+    assert parse_markdown(out.report.sections[0].body)[0].kind == "table"
 
 
 def test_apply_edits_targets_blocks_and_keeps_the_rest():

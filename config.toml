@@ -134,12 +134,9 @@ report_language = "English"
 confirm_scope = true
 review_report = true
 clarify_max_turns = 16
-# Investigation. The supervisor delegates research tasks, maintains the investigation board and
-# plans against a reference token budget for the whole case (live usage is shown in the UI).
-# Near the budget it wraps up or asks the user for more; at the budget no new research starts
-# until the user decides. 0 = no reference budget.
-token_budget = 8_000_000
-budget_warning = 0.8
+# Investigation. The supervisor delegates research tasks and maintains the investigation board.
+# Token usage is only monitored (shown live in the UI), never limited; the loop is bounded by the
+# round / task / per-agent turn and search caps.
 max_parallel_research = 3
 max_research_tasks = 16       # reference for the supervisor, not a hard limit
 supervisor_max_turns = 16     # tool calls within one supervisor round
@@ -158,6 +155,10 @@ synthesizer_max_turns = 14
 # applies local block edits itself (figures carried over, no illustrator run); only changes with a
 # report-wide effect go to a full synthesizer rewrite. false = always rewrite.
 light_revisions = true
+# Render check: after the writer or the editor, the report text is checked as it will be rendered
+# (Markdown shown as raw syntax, broken tables, empty sections). The editor fixes what is found,
+# at most this many rounds; 0 = only report the problems.
+render_fix_rounds = 2
 illustrator_max_turns = 24
 # Per-agent-run tool budgets (web searches / page fetches).
 search_budget = { clarify = 8, researcher = 14, reviewer = 6, copilot = 3 }

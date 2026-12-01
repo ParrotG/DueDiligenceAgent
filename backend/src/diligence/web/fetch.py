@@ -18,7 +18,6 @@ from typing import Any
 
 import asyncio
 import hashlib
-import io
 import ipaddress
 import json
 import logging
@@ -81,6 +80,7 @@ class Fetcher:
         self._browser = None
         self._pw_lock = asyncio.Lock()
         self._pw_unavailable = False  # set once Chromium fails to launch; avoids retrying per page
+        self._blocked_hosts: set[str] = set()  # refused both plain and rendered fetches (bot walls)
 
     # ----------------------------------------------------------- lifecycle
     async def __aenter__(self) -> "Fetcher":
@@ -131,10 +131,14 @@ class Fetcher:
                 except Exception as exc:
                     error = exc
                     log.info("static fetch failed for %s: %s", url, exc)
-            if (doc is None or self._is_poor(doc)) and self.settings.playwright_enabled and not self._pw_unavailable:
+            host = (urlparse(url).hostname or "").lower()
+            if (doc is None or self._is_poor(doc)) and self.settings.playwright_enabled and not self._pw_unavailable \
+                    and host not in self._blocked_hosts:
                 if doc is None or doc.method != "pdf":
                     try:
                         rendered = await self._fetch_rendered(url)
+                        if rendered.status in (401, 403) and (doc is None or doc.status in (401, 403)):
+                            self._blocked_hosts.add(host)
                         if doc is None or len(rendered.text) > len(doc.text):
                             doc = rendered
                     except Exception as exc:
@@ -142,6 +146,9 @@ class Fetcher:
                         log.info("rendered fetch failed for %s: %s", url, exc)
             if doc is None:
                 raise FetchError(f"could not fetch {url}: {error}")
+            if doc.status in (401, 403):
+                raise FetchError(f"HTTP {doc.status} for {url}: the site refuses automated access; "
+                                 "look for the same document elsewhere (official site, registry, other outlets)")
             if doc.status >= 400:
                 raise FetchError(f"HTTP {doc.status} for {url}")
             if not doc.text.strip():
@@ -317,6 +324,10 @@ class Fetcher:
     def _from_html(
         self, url: str, final_url: str, status: int, html: str, method: str, ctype: str
     ) -> FetchedDocument:
+        if status >= 400 or "<" not in html[:4096] or len(html.strip()) < 64:
+            # error page, empty body or not HTML: nothing to extract (and trafilatura would only
+            # log parser errors); the caller retries rendered or reports the failure.
+            return self._make_doc(url, final_url, status, "", "", None, None, method, ctype)
         extracted = trafilatura.bare_extraction(
             html,
             url=final_url,

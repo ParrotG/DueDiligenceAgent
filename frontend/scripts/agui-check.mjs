@@ -20,7 +20,7 @@ const c = await fetch(`${BASE}/api/cases`, { method: "POST", headers: { "content
   body: JSON.stringify({ request: "Due diligence on Acme Water Ltd as a potential supplier" }) }).then(j);
 console.log("case", c.id);
 let fin = await attach(c.id, { forwardedProps: { after_seq: 0 } });   // joins mid-run
-const answers = { "diligence:confirm_scope": { action: "confirm" }, "diligence:budget": { action: "continue" } };
+const answers = { "diligence:confirm_scope": { action: "confirm" } };
 for (let i = 0; i < 6; i++) {
   const intr = fin?.outcome?.interrupts?.[0];
   console.log("outcome", fin?.outcome?.type, intr?.reason ?? "");

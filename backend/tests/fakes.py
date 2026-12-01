@@ -312,6 +312,12 @@ class FakeModel(Model):
     def _editor(self, text, outs):
         """Route "rewrite" when the instructions say REWRITE; otherwise edit the annotated blocks
         (or the first executive-summary paragraph)."""
+        if "## Render check after your edits" in text:   # render-fix round: rebuild broken tables
+            blocks = dict.fromkeys(re.findall(r"^- ([\w.]+): .*table", text, flags=re.M))
+            edits = [{"block": b, "op": "replace", "text": "| Year | Revenue |\n| --- | ---: |\n| 2022 | 10 |",
+                      "title": "", "severity": "", "date": "", "refs": [], "annotation_ids": []} for b in blocks]
+            return self._final({"route": "edit", "reason": "render fixes", "edits": edits, "unresolved": [],
+                                "summary": f"{len(edits)} table(s) fixed"})
         instructions = text.split("## Reviewer instructions")[1] if "## Reviewer instructions" in text else ""
         if "REWRITE" in instructions:
             return self._final({"route": "rewrite", "reason": "restructure requested", "edits": [],

@@ -11,19 +11,17 @@ from ..workflow.orchestrator import ACTIONS
 
 STAGE_ORDER = [
     ("clarifying", "Scope", (S.NEW, S.CLARIFYING, S.AWAIT_SCOPE)),
-    ("investigating", "Investigate", (S.INVESTIGATING, S.AWAIT_BUDGET)),
+    ("investigating", "Investigate", (S.INVESTIGATING,)),
     ("synthesizing", "Write", (S.SYNTHESIZING, S.ILLUSTRATING)),
     ("publishing", "Publish", (S.PUBLISHING,)),
     ("review", "Review", (S.AWAIT_REVIEW,)),
     ("done", "Done", (S.DONE,)),
 ]
-WAITING_STATUSES = (S.AWAIT_SCOPE, S.AWAIT_BUDGET, S.AWAIT_REVIEW)
+WAITING_STATUSES = (S.AWAIT_SCOPE, S.AWAIT_REVIEW)
 
 INTERRUPT_MESSAGES = {
     "confirm_scope": "Agree on the investigation: check who is investigated, select, edit or add questions, "
                      "or reply to the clarify agent.",
-    "budget": "The investigation reached its reference token budget: continue with more budget, or write the "
-              "report from what has been found.",
     "review_report": "Review the report: accept it, request a revision (annotations), redo figures or ask for "
                      "more research.",
 }
@@ -33,13 +31,9 @@ RESPONSE_SCHEMAS: dict[str, dict[str, Any]] = {
     "confirm_scope": {
         "type": "object", "required": ["action"],
         "properties": {"action": {"enum": ACTIONS["confirm_scope"]}, "text": _TEXT, "notes": _TEXT,
-                       "purpose": _TEXT, "token_budget": {"type": "integer"},
+                       "purpose": _TEXT,
                        "questions": {"type": "array", "items": {"type": "object", "properties": {
                            "question": _TEXT, "why": _TEXT}}, "description": "Selected / edited questions"}},
-    },
-    "budget": {
-        "type": "object", "required": ["action"],
-        "properties": {"action": {"enum": ACTIONS["budget"]}, "extra_tokens": {"type": "integer"}, "notes": _TEXT},
     },
     "review_report": {
         "type": "object", "required": ["action"],
@@ -78,6 +72,7 @@ def case_summary(services, runs, case: dict[str, Any]) -> dict[str, Any]:
         "stage": stage_of(case["status"]), "created_at": case["created_at"], "updated_at": case["updated_at"],
         "total_tokens": case["total_tokens"], "running": runs.active(case_id), "pausing": runs.pausing(case_id),
         "pending": pending["kind"] if pending and case["status"] in WAITING_STATUSES else None,
+        "open_questions": len(store.list_items(case_id, "user_question", statuses=["open"])),
         "overall_risk": latest[1].overall_risk if latest else None,
         "report_version": latest[0] if latest else None,
         "report_status": latest[3] if latest else None,
@@ -129,7 +124,6 @@ def case_state(services, runs, case_id: str) -> dict[str, Any]:
             "reviews_open": len(store.list_items(case_id, "review", statuses=["open"])),
             "annotations_open": len(store.list_annotations(case_id, statuses=["open"])),
         },
-        "token_budget": int(meta.get("token_budget") or 0),
         "round": int(inv.get("round") or 0),
         "tasks": tasks,
         "user_questions": user_questions,

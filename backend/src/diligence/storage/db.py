@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS cases (
     status        TEXT NOT NULL,
     total_tokens  INTEGER NOT NULL DEFAULT 0,
     counters      TEXT NOT NULL DEFAULT '{}',   -- JSON: per-prefix id counters (S, R, T, Q, C ...)
-    meta          TEXT NOT NULL DEFAULT '{}',   -- JSON: clarify dialogue, budget, revision notes ...
+    meta          TEXT NOT NULL DEFAULT '{}',   -- JSON: clarify dialogue, loop state, revision notes ...
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 );
@@ -165,7 +165,7 @@ CREATE TABLE IF NOT EXISTS chat_threads (
 CREATE TABLE IF NOT EXISTS interrupts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     case_id     TEXT NOT NULL REFERENCES cases(id),
-    kind        TEXT NOT NULL,                 -- confirm_scope | budget | review_report
+    kind        TEXT NOT NULL,                 -- confirm_scope | review_report
     payload     TEXT NOT NULL,
     response    TEXT,
     status      TEXT NOT NULL,                 -- open | resolved

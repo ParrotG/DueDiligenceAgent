@@ -234,9 +234,9 @@ class UserQuestionRecord(BaseModel):
 class SupervisorTurn(BaseModel):
     summary: str = Field(description="What you did and decided this round (1-3 sentences, shown to the user).")
     plan: str = Field(description="Your current investigation plan and priorities, carried to your next round.")
-    next: Literal["wait", "review", "finish", "budget"] = Field(
+    next: Literal["wait", "review", "finish"] = Field(
         description="wait = let running research finish; review = ask the reviewer now; finish = ready to "
-                    "write the report; budget = ask the user for more budget (explain in summary).")
+                    "write the report.")
 
 
 class ReviewItem(BaseModel):
@@ -306,9 +306,10 @@ class BlockEdit(BaseModel):
     block: str = Field(description="Block id from the report listing: cover.title, exec.pN, sK.pN, risk.N, "
                                    "tl.N, gap.N or fig.G#.")
     op: Literal["replace", "delete", "insert_after"]
-    text: str = Field(description="New Markdown text for replace / insert_after: the paragraph or list item, "
-                                  "the risk description, timeline event, gap or figure caption. '' for delete, "
-                                  "or to keep a risk / timeline text unchanged.")
+    text: str = Field(description="New Markdown text for replace / insert_after: the paragraph, list item or "
+                                  "table (header row, delimiter row, one row per line), the risk description, "
+                                  "timeline event, gap or figure caption. '' for delete, or to keep a risk / "
+                                  "timeline text unchanged.")
     title: str = Field(description="risk.N only: new risk title; '' = keep. Required when inserting a risk.")
     severity: Literal["", "high", "medium", "low", "unverified"] = Field(description="risk.N only; '' = keep.")
     date: str = Field(description="tl.N only: event date; '' = keep.")

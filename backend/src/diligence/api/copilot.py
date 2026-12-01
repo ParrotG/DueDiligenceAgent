@@ -55,7 +55,7 @@ What you can do
   reviewer annotations (N#). Cite references as [n]. Never invent facts; say when the case data
   does not cover a question and suggest additional research instead.
 * Turn the reviewer's wishes into actions: answer the open checkpoint (confirm the scope or reply
-  to the clarify agent, continue / finish at the budget, accept / revise the report, redo figures,
+  to the clarify agent, accept / revise the report, redo figures,
   add research) with respond_to_checkpoint, answer a question the agents asked the user with
   answer_agent_question, add annotations to report blocks with add_annotation, and pause /
   resume / cancel the background run with control_run. respond_to_checkpoint and control_run
@@ -86,7 +86,7 @@ def get_case_status(w: RunContextWrapper[CopilotContext]) -> str:
     c = _ctx(w)
     st = case_state(c.services, c.runs, c.case_id)
     keep = {k: st.get(k) for k in ("title", "status", "stage", "running", "pausing", "interrupt", "counts",
-                                   "total_tokens", "token_budget", "report_version", "report_status",
+                                   "total_tokens", "report_version", "report_status",
                                    "overall_risk", "tasks", "user_questions")}
     return json.dumps(keep, ensure_ascii=False)
 
@@ -242,22 +242,20 @@ def add_annotation(
 @function_tool(needs_approval=True)
 async def respond_to_checkpoint(
     w: RunContextWrapper[CopilotContext],
-    action: Literal["confirm", "reply", "continue", "finish", "accept", "revise", "figures", "research"],
+    action: Literal["confirm", "reply", "accept", "revise", "figures", "research"],
     text: str = "",
     questions: list[str] | None = None,
     annotation_ids: list[str] | None = None,
-    extra_tokens: int = 0,
 ) -> str:
     """Answer the open workflow checkpoint and continue the investigation (needs the reviewer's approval).
 
     Args:
-        action: scope: confirm | reply; budget: continue | finish; report: accept | revise | figures | research.
-        text: Reply to the clarify agent (reply), notes (confirm / continue), or feedback / revision
+        action: scope: confirm | reply; report: accept | revise | figures | research.
+        text: Reply to the clarify agent (reply), notes (confirm), or feedback / revision
             instructions (revise, figures; required unless annotations are given).
         questions: scope confirm: the final list of questions (default: as proposed); report research:
             the additional research questions.
         annotation_ids: Annotations (N#) to include in a report revision (default: all open ones).
-        extra_tokens: budget continue: tokens to add (0 = default extension).
     """
     c = _ctx(w)
     store = c.services.store
@@ -274,10 +272,6 @@ async def respond_to_checkpoint(
             response["notes"] = text
             if questions:
                 response["questions"] = [{"question": q, "why": ""} for q in questions]
-    elif kind == "budget":
-        response["notes"] = text
-        if extra_tokens:
-            response["extra_tokens"] = extra_tokens
     else:
         response["instructions" if action == "revise" else "feedback"] = text
         if questions:

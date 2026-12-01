@@ -5,7 +5,7 @@ numbering for the parts that come from :class:`~diligence.schemas.FinalReport`, 
 editor agent's :class:`~diligence.schemas.BlockEdit` list can be applied deterministically:
 
 * ``cover.title``           report title
-* ``exec.pN`` / ``sK.pN``    N-th paragraph or list item of the executive summary / section K
+* ``exec.pN`` / ``sK.pN``    N-th paragraph, list item or table of the executive summary / section K
 * ``risk.N``                N-th key risk in display order (by severity, stable)
 * ``tl.N`` / ``gap.N``       timeline entry / information gap
 * ``fig.G#``                caption of a selected figure (a figure record, not report text)
@@ -20,6 +20,10 @@ from ..schemas import BlockEdit, FigureRecord, FinalReport, KeyRisk, TimelineEnt
 
 LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _HEADING = re.compile(r"^#{2,4}\s+(.*)")
+# GFM table: a header row, a delimiter row (| --- | :--: |) and body rows.
+_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_TABLE_DELIM = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_DELIM_RUN = re.compile(r"\|(?:\s*:?-{3,}:?\s*\|)+")
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "unverified": 3}
 _BLOCK = re.compile(r"^(?:(cover)\.title|(exec)\.p(\d+)|s(\d+)\.p(\d+)|(risk|tl|gap)\.(\d+)|fig\.(G\d+))$")
 
@@ -34,35 +38,108 @@ class Unit:
 
 @dataclass
 class MdBlock:
-    kind: str              # "para" | "list"
+    kind: str              # "para" | "list" | "table" (one unit: the table's Markdown rows)
     heading: str = ""      # raw heading line of a paragraph block ("### Sub-heading")
     units: list[Unit] = field(default_factory=list)
 
 
+def split_row(line: str) -> list[str]:
+    """Cells of a Markdown table row (``\\|`` is a literal pipe)."""
+    body = line.strip()
+    body = body[1:] if body.startswith("|") else body
+    body = body[:-1] if body.endswith("|") and not body.endswith("\\|") else body
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", body)]
+
+
+def is_table(text: str) -> bool:
+    lines = [ln for ln in (text or "").strip().splitlines() if ln.strip()]
+    return len(lines) >= 2 and _TABLE_ROW.match(lines[0]) is not None and _TABLE_DELIM.match(lines[1]) is not None
+
+
+def table_rows(text: str) -> tuple[list[str], list[list[str]]]:
+    """``(header cells, body rows)`` of a Markdown table; rows are padded/cut to the header width."""
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    header = split_row(lines[0])
+    rows = []
+    for ln in lines[2:]:
+        cells = split_row(ln)
+        rows.append((cells + [""] * len(header))[:len(header)])
+    return header, rows
+
+
+def recover_table(text: str) -> str | None:
+    """Rebuild a table whose rows were joined into one line (``| a | b | |---|---| | 1 | 2 |``),
+    as earlier versions stored them. None if ``text`` is not such a table."""
+    t = " ".join((text or "").split())
+    m = _DELIM_RUN.search(t)
+    if not t.startswith("|") or not t.endswith("|") or m is None:
+        return None
+    ncols = m.group(0).count("|") - 1
+    tokens = [c.strip() for c in t[1:-1].split("|")]
+    if ncols < 1 or (len(tokens) + 1) % (ncols + 1):
+        return None
+    rows = []
+    for k in range(0, len(tokens) + 1, ncols + 1):
+        rows.append(tokens[k:k + ncols])
+        if k + ncols < len(tokens) and tokens[k + ncols]:  # rows must be separated by "| |"
+            return None
+    if len(rows) < 2 or not all(re.fullmatch(r":?-{3,}:?", c) for c in rows[1]):
+        return None
+    return "\n".join("| " + " | ".join(r) + " |" for r in rows)
+
+
+def _segments(lines: list[str]) -> list[tuple[str, list[str]]]:
+    """Split the lines of one blank-line separated chunk into ("table", rows) and ("text", lines)."""
+    out: list[tuple[str, list[str]]] = []
+    i = 0
+    while i < len(lines):
+        if _TABLE_ROW.match(lines[i]) and i + 1 < len(lines) and _TABLE_DELIM.match(lines[i + 1]):
+            j = i + 2
+            while j < len(lines) and "|" in lines[j] and not _HEADING.match(lines[j]):
+                j += 1
+            out.append(("table", [ln.strip() for ln in lines[i:j]]))
+            i = j
+            continue
+        if out and out[-1][0] == "text" and not _HEADING.match(lines[i]):
+            out[-1][1].append(lines[i])
+        else:
+            out.append(("text", [lines[i]]))
+        i += 1
+    return out
+
+
 def parse_markdown(text: str) -> list[MdBlock]:
-    """Split the report Markdown subset into numbered units (paragraphs and list items)."""
+    """Split the report Markdown subset into numbered units (paragraphs, list items, tables)."""
     blocks: list[MdBlock] = []
     n = 0
     for raw in re.split(r"\n\s*\n", (text or "").strip()):
-        lines = [ln for ln in raw.splitlines() if ln.strip()]
-        if not lines:
-            continue
-        if all(LIST_ITEM.match(ln) for ln in lines):
-            units = []
-            for ln in lines:
+        for kind, lines in _segments([ln for ln in raw.splitlines() if ln.strip()]):
+            if kind == "table":
                 n += 1
-                m = LIST_ITEM.match(ln)
-                units.append(Unit(n, ln[m.end():], ln[:m.end()].strip() + " "))
-            blocks.append(MdBlock("list", units=units))
-            continue
-        heading = ""
-        if _HEADING.match(lines[0]):
-            heading, lines = lines[0].strip(), lines[1:]
-        units = []
-        if lines:
-            n += 1
-            units.append(Unit(n, " ".join(ln.strip() for ln in lines)))
-        blocks.append(MdBlock("para", heading, units))
+                blocks.append(MdBlock("table", units=[Unit(n, "\n".join(lines))]))
+                continue
+            if all(LIST_ITEM.match(ln) for ln in lines):
+                units = []
+                for ln in lines:
+                    n += 1
+                    m = LIST_ITEM.match(ln)
+                    units.append(Unit(n, ln[m.end():], ln[:m.end()].strip() + " "))
+                blocks.append(MdBlock("list", units=units))
+                continue
+            heading = ""
+            if _HEADING.match(lines[0]):
+                heading, lines = lines[0].strip(), lines[1:]
+            units = []
+            if lines:
+                n += 1
+                joined = " ".join(ln.strip() for ln in lines)
+                if (table := recover_table(joined)) is not None:
+                    if heading:
+                        blocks.append(MdBlock("para", heading, []))
+                    blocks.append(MdBlock("table", units=[Unit(n, table)]))
+                    continue
+                units.append(Unit(n, joined))
+            blocks.append(MdBlock("para", heading, units))
     return blocks
 
 
@@ -77,6 +154,9 @@ def render_markdown(blocks: list[MdBlock]) -> str:
         if b.kind == "list":
             if b.units:
                 out.append("\n".join(u.marker + " ".join(u.text.split()) for u in b.units))
+            continue
+        if b.kind == "table":
+            out += [u.text.strip() for u in b.units if u.text.strip()]
             continue
         lines = ([b.heading] if b.heading else []) + [u.text.strip() for u in b.units if u.text.strip()]
         if lines:
@@ -141,7 +221,7 @@ def _edit_markdown(text: str, edits: list[tuple[int, BlockEdit]], problems: list
             if not e.text.strip():
                 problems.append(f"{e.block}: replace without text")
                 continue
-            unit.text = e.text.strip() if block.kind == "para" else " ".join(e.text.split())
+            unit.text = " ".join(e.text.split()) if block.kind == "list" else e.text.strip()
         elif e.op == "delete":
             unit.text = ""
         else:
@@ -160,7 +240,7 @@ def _edit_markdown(text: str, edits: list[tuple[int, BlockEdit]], problems: list
                 items += [Unit(0, " ".join(t.split()), u.marker) for t in inserts.get(u.n, [])]
             out.append(MdBlock("list", units=items))
             continue
-        out.append(MdBlock("para", b.heading, [u for u in b.units if u.text.strip()]))
+        out.append(MdBlock(b.kind, b.heading, [u for u in b.units if u.text.strip()]))
         for u in b.units:
             out += [MdBlock("para", units=[Unit(0, t)]) for t in inserts.get(u.n, [])]
     return render_markdown(out), done
@@ -289,3 +369,58 @@ def apply_edits(report: FinalReport, edits: list[BlockEdit], figures: list[Figur
                      if not 1 <= n <= len(rep.information_gaps) for e in g]
     rep.information_gaps = gaps
     return res
+
+
+# ----------------------------------------------------------------------------- render check
+_RESIDUE = [
+    (re.compile(r"\|\s*:?-{3,}"), "Markdown table syntax shown as text (a table must start on its own line: "
+                                  "header row, delimiter row, one row per line)"),
+    (re.compile(r"(?:^|\s)\|[^|\n]+\|[^|\n]+\|"), "pipe-separated cells shown as text (broken table)"),
+    (re.compile(r"(?:^|\s)#{1,6}\s+\S"), "heading marker inside a paragraph (headings go on their own line)"),
+    (re.compile(r"\[[^\]]+\]\((?:https?://|www\.)[^)]*\)"), "Markdown link (links are not rendered; cite [n])"),
+]
+
+
+def _unbalanced_bold(text: str) -> bool:
+    return text.count("**") % 2 == 1
+
+
+def _lint_text(block: str, text: str) -> list[tuple[str, str]]:
+    out = [(block, msg) for rx, msg in _RESIDUE if rx.search(text or "")][:1]
+    if _unbalanced_bold(text or ""):
+        out.append((block, "unbalanced ** (bold markers shown as text)"))
+    return out
+
+
+def lint_markdown(text: str, prefix: str) -> list[tuple[str, str]]:
+    """Problems a reader would see in the rendered blocks of one Markdown field."""
+    out: list[tuple[str, str]] = []
+    for b in parse_markdown(text):
+        for u in b.units:
+            block = f"{prefix}.p{u.n}"
+            if b.kind == "table":
+                header, rows = table_rows(u.text)
+                widths = {len(split_row(ln)) for ln in u.text.splitlines()[2:] if ln.strip()}
+                if not rows:
+                    out.append((block, "table without body rows"))
+                if widths and max(widths) > len(header):
+                    out.append((block, f"table rows have more cells than the header ({len(header)})"))
+                continue
+            out += _lint_text(block, u.text)
+    return out
+
+
+def lint_report(report: FinalReport) -> list[tuple[str, str]]:
+    """Render check of the report text: Markdown that would show up as raw syntax, broken tables,
+    empty blocks. Returns ``(block id, problem)`` pairs."""
+    out = lint_markdown(report.executive_summary, "exec")
+    for i, s in enumerate(report.sections, 1):
+        if not s.body.strip():
+            out.append((f"s{i}", f"section '{s.heading}' is empty"))
+        out += lint_markdown(s.body, f"s{i}")
+    plain = [(f"risk.{n}", report.key_risks[i].description) for n, i in enumerate(risk_order(report), 1)]
+    plain += [(f"tl.{n}", t.event) for n, t in enumerate(report.timeline, 1)]
+    plain += [(f"gap.{n}", g) for n, g in enumerate(report.information_gaps, 1)]
+    for block, text in plain:
+        out += _lint_text(block, text)
+    return out

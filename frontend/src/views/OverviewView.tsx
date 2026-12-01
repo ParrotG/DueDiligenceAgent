@@ -1,12 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, Circle, CircleDot, MessageCircleQuestion, RotateCcw } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, Check, Circle, CircleDot, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api";
 import { retryTasks } from "@/lib/live";
 import { useLiveCase, useUi } from "@/lib/store";
-import type { UserQuestion } from "@/lib/types";
 import { cn, fmtTime, fmtTokens, QUESTION_STATUS, RISK_STYLE } from "@/lib/utils";
-import { Badge, Button, Card, Empty, ErrorNote, Input, Spinner, Tip } from "@/components/ui";
+import { Badge, Button, Card, Empty, ErrorNote, Spinner, Tip } from "@/components/ui";
 
 const RETRYABLE = ["failed", "partial"];
 
@@ -31,7 +29,6 @@ export function OverviewView({ caseId }: { caseId: string }) {
   const risks = Object.entries(report.data ?? {}).filter(([k]) => k.startsWith("risk.")).slice(0, 6);
   const qbs = st.counts.questions_by_status;
   const progress = live.events.filter((e) => e.kind === "progress" || e.kind === "supervisor").slice(-4).reverse();
-  const budgetShare = st.token_budget ? Math.min(1, st.total_tokens / st.token_budget) : 0;
   return (
     <div className="h-full overflow-y-auto p-4 scroll-thin">
       <div className="mx-auto flex max-w-5xl flex-col gap-4">
@@ -46,14 +43,6 @@ export function OverviewView({ caseId }: { caseId: string }) {
           )}
         </Card>
 
-        {st.user_questions.length > 0 && (
-          <Card title="The agents ask you" className="border-warning/50">
-            <ul className="divide-y divide-line-2">
-              {st.user_questions.map((u) => <UserQuestionItem key={u.id} caseId={caseId} u={u} />)}
-            </ul>
-          </Card>
-        )}
-
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Stat label="Questions" value={st.counts.questions} onClick={() => setTab("board")}
                 sub={<div className="flex flex-wrap gap-1">
@@ -66,15 +55,7 @@ export function OverviewView({ caseId }: { caseId: string }) {
           <Stat label="References" value={st.counts.references} onClick={() => setTab("references")}
                 sub={<span className="text-[11.5px] text-ink-3">{st.counts.excerpts} excerpts · {st.counts.sources} sources archived</span>} />
           <Stat label="Tokens used" value={fmtTokens(st.total_tokens)}
-                sub={st.token_budget ? (
-                  <div className="w-full">
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-line-2">
-                      <div className={cn("h-full rounded-full", budgetShare >= 1 ? "bg-critical" : budgetShare >= 0.8 ? "bg-warning" : "bg-accent-2")}
-                           style={{ width: `${Math.round(budgetShare * 100)}%` }} />
-                    </div>
-                    <span className="text-[11.5px] text-ink-3">of {fmtTokens(st.token_budget)} reference budget</span>
-                  </div>
-                ) : <span className="text-[11.5px] text-ink-3">live · all agents</span>} />
+                sub={<span className="text-[11.5px] text-ink-3">live · all agents</span>} />
         </div>
 
         {progress.length > 0 && (
@@ -191,33 +172,6 @@ function Stat({ label, value, sub, onClick }: { label: string; value: React.Reac
       <span className="text-[22px] font-semibold tabular-nums leading-none">{value}</span>
       {sub}
     </button>
-  );
-}
-
-function UserQuestionItem({ caseId, u }: { caseId: string; u: UserQuestion }) {
-  const [answer, setAnswer] = useState("");
-  const qc = useQueryClient();
-  const send = useMutation({
-    mutationFn: () => api.answerUserQuestion(caseId, u.id, answer.trim()),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["case", caseId] }); qc.invalidateQueries({ queryKey: ["board", caseId] }); },
-  });
-  return (
-    <li className="flex flex-col gap-1.5 px-3.5 py-2.5 text-[13px]">
-      <div className="flex items-start gap-2">
-        <MessageCircleQuestion className="mt-0.5 size-4 shrink-0 text-warning" />
-        <div className="flex-1">
-          <div className="font-medium">{u.question}</div>
-          <div className="text-[12px] text-ink-3">Until you answer, the agents assume: {u.default_assumption || "–"}</div>
-        </div>
-      </div>
-      {send.isSuccess ? <div className="pl-6 text-[12px] text-good">Answer sent; the supervisor receives it in its next round.</div> : (
-        <form className="flex gap-1.5 pl-6" onSubmit={(e) => { e.preventDefault(); if (answer.trim()) send.mutate(); }}>
-          <Input value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" className="h-7 flex-1 text-[12.5px]" />
-          <Button size="sm" variant="primary" type="submit" disabled={!answer.trim()} loading={send.isPending}>Answer</Button>
-        </form>
-      )}
-      <ErrorNote error={send.error} />
-    </li>
   );
 }
 

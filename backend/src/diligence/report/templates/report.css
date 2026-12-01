@@ -68,6 +68,8 @@ table.risks .icon { margin-right: 3pt; }
 td.refs { font-size: 8.5pt; }
 td.date { font-weight: 700; white-space: nowrap; }
 td.num { text-align: right; white-space: nowrap; }
+table.grid.md th.num, table.grid.md td.num { text-align: right; white-space: nowrap; }
+table.grid.md { margin: 6pt 0 10pt; }
 table.glance { border-collapse: collapse; width: 100%; margin-bottom: 4pt; }
 table.glance th, table.glance td { border: 1px solid var(--grid); padding: 4pt 7pt; text-align: left; vertical-align: top; }
 table.glance th { background: var(--panel); width: 28%; white-space: nowrap; }

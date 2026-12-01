@@ -206,19 +206,23 @@ HTML = """<html><head><title>Acme profile</title></head><body><nav>menu</nav><ar
 
 
 @respx.mock
-async def test_fetcher_extracts_html_and_rejects_errors():
+async def test_fetcher_extracts_html_and_rejects_errors(caplog):
     body = "Acme Water Ltd is a water treatment company headquartered in Singapore. " * 20
     respx.get("https://acme.test/profile").mock(
         return_value=httpx.Response(200, html=HTML.format(body=body)))
     respx.get("https://acme.test/missing").mock(return_value=httpx.Response(404, html="not found"))
+    respx.get("https://acme.test/forbidden").mock(return_value=httpx.Response(403, text="Forbidden"))
     async with Fetcher(FetchSettings(playwright_enabled=False, blocked_domains=["bad.com"]), None) as f:
         doc = await f.fetch("https://acme.test/profile")
         assert doc.method == "httpx" and "water treatment company" in doc.text and "menu" not in doc.text
         with pytest.raises(FetchError):
             await f.fetch("https://acme.test/missing")
+        with pytest.raises(FetchError, match="refuses automated access"):
+            await f.fetch("https://acme.test/forbidden")
         with pytest.raises(FetchError):
             await f.fetch("https://www.bad.com/x")
         with pytest.raises(FetchError):
             await f.fetch("http://127.0.0.1/admin")
         with pytest.raises(FetchError):
             await f.fetch("file:///etc/passwd")
+    assert not [r for r in caplog.records if r.name.startswith("trafilatura") and r.levelno >= 40]

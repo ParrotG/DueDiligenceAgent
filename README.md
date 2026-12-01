@@ -14,7 +14,7 @@ User request
    │
    ▼
 Clarify agent ⇄ user ── quick identity scoping, purpose, 5-8 answerable questions
-   │                     [HUMAN] reply / select, edit, add questions / set the token budget
+   │                     [HUMAN] reply / select, edit, add questions
    ▼
 Supervisor (stateless rounds over the investigation board)
    ├─ delegates research tasks ──► Research agents (parallel)
@@ -23,7 +23,7 @@ Supervisor (stateless rounds over the investigation board)
    ├─ answers the questions, records observations → hypotheses → conclusions (claims)
    ├─ Reviewer: checks the reasoning, proposes alternative explanations, flags omissions,
    │            posts progress notes and asks the user non-blocking questions
-   └─ near the reference budget: wraps up, or ──► [HUMAN] continue with more budget / write now
+   └─ dispatches more research until the questions are answered or shown to be unverifiable
    │ finish (after the reviewer's check)
    ▼
 Report writer ── storyline first, conclusions per theme, numeric citations [n] + APA references
@@ -67,8 +67,12 @@ Key design points:
   unknown, and collects material unverifiable points (what is missing, why, how to obtain it) in
   one section. Key risks carry a severity, or `unverified` for a material concern that could be
   neither confirmed nor ruled out.
-* **Reference budget, live usage**: token use is counted per model response and shown live; the
-  supervisor plans against a reference budget per case and asks the user before going beyond it.
+* **Live token usage, no token limit**: token use is counted per model response and shown live
+  (per agent on the Overview). It is not limited; the investigation is bounded by the supervisor's
+  round cap, a reference number of research tasks and per-agent turn / search / fetch caps.
+* **Report checked as rendered**: the report Markdown subset (paragraphs, lists, sub-headings,
+  tables) is rendered to HTML/PDF; a render check flags text that would show as raw Markdown or a
+  broken table, and the editor fixes it on the rendered block listing (plus the PDF layout review).
 * **Shared document library per case**: every fetched page is archived once
   (`data/cases/<id>/library`) and indexed with SQLite FTS5 so all agents can search and re-read it.
 * **Execution sandbox per research task**: research agents get shell (`exec_command`), `run_python`,
@@ -139,7 +143,7 @@ pnpm build            # -> frontend/dist, served by `diligence serve`
 
 Configuration:
 
-* `config.toml` (project root): non-secret defaults (models, budgets, search, fetch, sandbox…).
+* `config.toml` (project root): non-secret defaults (models, limits, search, fetch, sandbox…).
 * `.env.local` (project root, git-ignored): secrets. Copy `.env.local.example` and fill in:
 
 ```bash
@@ -202,16 +206,16 @@ uv run diligence serve                     # http://localhost:8765 (single user,
 ```
 
 * **Left**: cases (status, open checkpoints, risk), new investigation, report downloads per version.
-* **Middle**: *Overview* (stage stepper, questions / claims / references, token use against the
-  reference budget, reviewer progress notes, questions the agents ask you) · *Activity* (live agent
+* **Middle**: *Overview* (stage stepper, questions / claims / references, token use, reviewer
+  progress notes) · *Activity* (live agent
   cards with streamed text / reasoning / tool calls, full event log) · *Board* (agreed questions and
   answers, claims, reviewer comments, research tasks with results) · *References* (references with
   excerpts and assessments, archived sources; drawer with the APA entry and the archived text with
   highlighted excerpts) · *Figures* · *Report* (review view with annotations, or the PDF) ·
   *Compare* (block-level diff between versions).
-* **Right**: the open checkpoint (the clarify dialogue with question selection and budget, the
-  budget decision, report review: accept, revise from annotations, redo figures, more research) and
-  the case assistant, which answers from the case data and can act (answer a checkpoint or an
+* **Right**: everything that needs your decision: the open checkpoint (the clarify dialogue with
+  question selection, report review: accept, revise from annotations, redo figures, more research),
+  the agents' non-blocking questions (answer or keep their assumption), and the case assistant, which answers from the case data and can act (answer a checkpoint or an
   agent's question, pause / resume) after your approval.
 * **Top bar**: run status, live token usage, pause / cancel / resume; settings and system check.
 
@@ -255,8 +259,8 @@ uv run pytest -q
 
 The test suite runs fully offline: a role-aware fake LLM and fake web layer drive the complete
 multi-agent workflow (clarify dialogue → supervisor rounds with parallel research → reviewer gate →
-report writer with the illustrator sub-agent → editor revisions), including the checkpoints and the
-budget decision, the web API (AG-UI streams, board, references, annotations, assistant approvals),
+report writer with the illustrator sub-agent → editor revisions), including the checkpoints, the
+render check and editor fixes, the web API (AG-UI streams, board, references, annotations, assistant approvals),
 the CLI, PDF page tools, link ranking and failure handling.
 
 `frontend/scripts/agui-check.mjs` drives a running server with the official `@ag-ui/client`

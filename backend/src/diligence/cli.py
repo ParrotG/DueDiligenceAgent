@@ -26,7 +26,7 @@ import typer
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
-from rich.prompt import Confirm, Prompt
+from rich.prompt import Prompt
 from rich.table import Table
 
 warnings.filterwarnings("ignore", message=".*SOCKS support.*")
@@ -46,8 +46,11 @@ KIND_STYLE = {
 def _setup_logging(verbose: bool) -> None:
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING,
                         format="%(levelname)s %(name)s: %(message)s")
-    for noisy in ("httpx", "trafilatura", "ddgs", "primp", "openai", "agents", "pypdf"):
+    for noisy in ("httpx", "ddgs", "primp", "openai", "agents", "pypdf", "docling", "docling_core"):
         logging.getLogger(noisy).setLevel(logging.INFO if verbose else logging.ERROR)
+    # trafilatura logs ERROR for every page it cannot parse (empty bodies, error pages); the
+    # fetcher handles those itself and reports them to the agent.
+    logging.getLogger("trafilatura").setLevel(logging.INFO if verbose else logging.CRITICAL)
 
 
 def _services(with_llm: bool = True):
@@ -241,17 +244,6 @@ def _handle_interrupt(interrupt) -> dict:
             questions += [{"question": q.strip(), "why": ""} for q in extra.split(";") if q.strip()]
         return {"action": "confirm", "questions": questions,
                 "notes": _ask_text("Notes for the investigation (optional)", required=False)}
-    if interrupt.kind == "budget":
-        console.print(p.get("usage", ""))
-        if p.get("plan"):
-            console.print(Panel(p["plan"], title="supervisor's plan"))
-        for q in p.get("open_questions") or []:
-            console.print(f"  {q['id']} [{q['status']}] {q['question']}", highlight=False)
-        action = Prompt.ask("Action", choices=["continue", "finish"], default="finish")
-        if action == "finish":
-            return {"action": "finish"}
-        extra = Prompt.ask("Extra tokens", default=str(max(int(p.get("token_budget") or 0) // 2, 1_000_000)))
-        return {"action": "continue", "extra_tokens": int(extra)}
     if interrupt.kind == "review_report":
         console.print(Markdown(p.get("markdown", "")))
         console.rule()

@@ -1,16 +1,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Bot, CheckCircle2, Coins, FileCheck2, MessagesSquare, Plus, User, X } from "lucide-react";
+import { AlertTriangle, Bot, CheckCircle2, FileCheck2, MessagesSquare, Plus, User, X } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { resumeCheckpoint } from "@/lib/live";
 import { useUi } from "@/lib/store";
 import type { CaseScope, ChatTurn, InterruptKind } from "@/lib/types";
-import { cn, fmtTokens, humanize, QUESTION_STATUS } from "@/lib/utils";
+import { cn, humanize } from "@/lib/utils";
 import { Badge, Button, ErrorNote, Input, Spinner, Textarea } from "../ui";
 
 const TITLES: Record<InterruptKind, { title: string; icon: React.ReactNode }> = {
   confirm_scope: { title: "Agree on the investigation", icon: <MessagesSquare className="size-4" /> },
-  budget: { title: "Budget reached", icon: <Coins className="size-4" /> },
   review_report: { title: "Review the report", icon: <FileCheck2 className="size-4" /> },
 };
 
@@ -43,7 +42,6 @@ export function CheckpointCard({ caseId, interruptId, kind }: { caseId: string; 
       ) : pending.data && (
         <>
           {kind === "confirm_scope" && <ScopeReview payload={pending.data.payload} onSubmit={submit} />}
-          {kind === "budget" && <BudgetReview payload={pending.data.payload} onSubmit={submit} />}
           {kind === "review_report" && <ReportReview caseId={caseId} payload={pending.data.payload} onSubmit={submit} />}
         </>
       )}
@@ -63,11 +61,9 @@ function ScopeReview({ payload, onSubmit }: { payload: Record<string, any>; onSu
   const [qs, setQs] = useState<EditableQuestion[]>(() => scope.questions.map((q) => ({ question: q.question, why: q.why, selected: true })));
   const [reply, setReply] = useState("");
   const [purpose, setPurpose] = useState(scope.purpose);
-  const [budget, setBudget] = useState(String(payload.token_budget ?? ""));
   const [notes, setNotes] = useState("");
   const update = (i: number, patch: Partial<EditableQuestion>) => setQs((xs) => xs.map((q, j) => (j === i ? { ...q, ...patch } : q)));
   const chosen = qs.filter((q) => q.selected && q.question.trim());
-  const budgetNum = parseInt(budget.replace(/[^0-9]/g, ""), 10);
 
   return (
     <div className="flex flex-col gap-2 text-[12.5px]">
@@ -142,74 +138,22 @@ function ScopeReview({ payload, onSubmit }: { payload: Record<string, any>; onSu
           <Plus className="size-3.5" /> Add a question
         </Button>
 
-        <div className="mt-2 grid grid-cols-[1fr_auto] items-end gap-2">
-          <label className="block">
-            <span className="mb-0.5 block text-[11.5px] font-medium text-ink-2">Notes for the investigators (optional)</span>
-            <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. focus on 2019 onwards" />
-          </label>
-          <label className="block w-32">
-            <span className="mb-0.5 block text-[11.5px] font-medium text-ink-2">Token budget</span>
-            <Input value={budget} onChange={(e) => setBudget(e.target.value)} inputMode="numeric" />
-          </label>
-        </div>
+        <label className="mt-2 block">
+          <span className="mb-0.5 block text-[11.5px] font-medium text-ink-2">Notes for the investigators (optional)</span>
+          <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. focus on 2019 onwards" />
+        </label>
         <div className="mt-2.5 flex items-center justify-end gap-2">
           <span className="mr-auto text-[11.5px] text-ink-3">
-            {chosen.length} question(s){Number.isFinite(budgetNum) ? ` · budget ${fmtTokens(budgetNum)} tokens` : ""}
+            {chosen.length} question(s)
           </span>
           <Button size="sm" variant="primary" disabled={!chosen.length}
                   onClick={() => onSubmit({
                     action: "confirm", purpose, notes,
                     questions: chosen.map((q) => ({ question: q.question.trim(), why: q.why })),
-                    ...(Number.isFinite(budgetNum) ? { token_budget: budgetNum } : {}),
                   }, "start the investigation")}>
             <CheckCircle2 className="size-3.5" /> Start investigation
           </Button>
         </div>
-      </div>
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------ budget
-function BudgetReview({ payload, onSubmit }: { payload: Record<string, any>; onSubmit: Submit }) {
-  const budget = (payload.token_budget as number) || 0;
-  const [extra, setExtra] = useState(String(Math.max(Math.round(budget / 2), 1_000_000)));
-  const open = (payload.open_questions ?? []) as { id: string; question: string; status: string }[];
-  const extraNum = parseInt(extra.replace(/[^0-9]/g, ""), 10);
-  return (
-    <div className="rounded-md bg-panel p-3 text-[12.5px]">
-      <p className="mb-2">{payload.usage}</p>
-      {payload.plan && (
-        <div className="mb-2 rounded-md bg-canvas px-2.5 py-2">
-          <div className="text-[11.5px] font-medium text-ink-2">The supervisor's plan</div>
-          <div className="whitespace-pre-wrap">{payload.plan}</div>
-        </div>
-      )}
-      {open.length > 0 && (
-        <div className="mb-2">
-          <div className="text-[11.5px] font-medium text-ink-2">Questions not fully answered yet</div>
-          <ul className="mt-0.5 flex flex-col gap-0.5">
-            {open.map((q) => (
-              <li key={q.id} className="flex gap-1.5">
-                <span className="text-ink-3">{q.id}</span><span className="flex-1">{q.question}</span>
-                <Badge className={QUESTION_STATUS[q.status]?.cls}>{QUESTION_STATUS[q.status]?.label ?? q.status}</Badge>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      <div className="flex flex-wrap items-end justify-end gap-2">
-        <label className="mr-auto block w-36">
-          <span className="mb-0.5 block text-[11.5px] font-medium text-ink-2">Extra tokens</span>
-          <Input value={extra} onChange={(e) => setExtra(e.target.value)} inputMode="numeric" />
-        </label>
-        <Button size="sm" variant="outline" onClick={() => onSubmit({ action: "finish" }, "write the report now")}>
-          Write the report now
-        </Button>
-        <Button size="sm" variant="primary" disabled={!Number.isFinite(extraNum) || extraNum <= 0}
-                onClick={() => onSubmit({ action: "continue", extra_tokens: extraNum }, "continue")}>
-          Continue (+{Number.isFinite(extraNum) ? fmtTokens(extraNum) : "?"})
-        </Button>
       </div>
     </div>
   );
@@ -227,13 +171,17 @@ function ReportReview({ caseId, payload, onSubmit }: { caseId: string; payload: 
   const textNotes = open.filter((n) => n.kind !== "question" && !n.block.startsWith("fig.") && n.kind !== "figure");
   const figNotes = open.filter((n) => n.kind === "figure" || n.block.startsWith("fig."));
   const layout = (payload.layout_review ?? []) as { page: number; verdict: string; notes: string }[];
+  const renderIssues = (payload.render_issues ?? []) as { block: string; problem: string }[];
 
   const go = () => {
-    if (mode === "revise") onSubmit({ action: "revise", instructions: text, annotation_ids: textNotes.map((n) => n.id) }, "revise report");
+    if (mode === "revise") {
+      const instructions = text.trim() || (!textNotes.length && renderIssues.length ? "Fix the formatting problems listed by the render check." : text);
+      onSubmit({ action: "revise", instructions, annotation_ids: textNotes.map((n) => n.id) }, "revise report");
+    }
     if (mode === "figures") onSubmit({ action: "figures", feedback: text, annotation_ids: figNotes.map((n) => n.id) }, "redo figures");
     if (mode === "research") onSubmit({ action: "research", questions: text.split("\n").map((s) => s.trim()).filter(Boolean) }, "more research");
   };
-  const canGo = mode === "revise" ? !!(text.trim() || textNotes.length) : mode === "figures" ? !!(text.trim() || figNotes.length) : !!text.trim();
+  const canGo = mode === "revise" ? !!(text.trim() || textNotes.length || renderIssues.length) : mode === "figures" ? !!(text.trim() || figNotes.length) : !!text.trim();
 
   return (
     <div className="rounded-md bg-panel p-3 text-[12.5px]">
@@ -253,6 +201,15 @@ function ReportReview({ caseId, payload, onSubmit }: { caseId: string; payload: 
       {layout.some((l) => l.verdict !== "pass") && (
         <div className="mb-2 rounded-md bg-warning-soft px-2.5 py-1.5 text-[12px] text-[#6d4d00]">
           Layout check flagged page(s) {layout.filter((l) => l.verdict !== "pass").map((l) => l.page).join(", ")}.
+        </div>
+      )}
+      {renderIssues.length > 0 && (
+        <div className="mb-2 rounded-md bg-warning-soft px-2.5 py-1.5 text-[12px] text-[#6d4d00]">
+          <div className="font-medium">Render check: {renderIssues.length} formatting problem(s) left</div>
+          <ul className="mt-0.5 list-disc pl-4">
+            {renderIssues.slice(0, 5).map((r, i) => <li key={i}><span className="font-mono">{r.block}</span>: {r.problem}</li>)}
+          </ul>
+          <div className="mt-0.5">“Request revision” sends them to the editor.</div>
         </div>
       )}
       {!mode ? (

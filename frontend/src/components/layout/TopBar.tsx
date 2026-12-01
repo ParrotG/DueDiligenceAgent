@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CirclePause, CirclePlay, CircleStop, Coins, Settings, ShieldCheck } from "lucide-react";
+import { CirclePause, CirclePlay, CircleStop, Coins, MessageCircleQuestion, Settings, ShieldCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { startCase } from "@/lib/live";
 import { useLiveCase, useUi } from "@/lib/store";
@@ -37,6 +37,12 @@ export function TopBar() {
           <span className="truncate text-[13.5px] font-medium" title={st.request}>{st.title}</span>
           <StatusChip running={st.running} pausing={st.pausing} waiting={waiting} status={st.status}
                       connection={live.connection} />
+          {st.user_questions.length > 0 && (
+            <Badge className="bg-warning-soft text-[#8a6100]">
+              <MessageCircleQuestion className="size-3" />
+              {st.user_questions.length} question{st.user_questions.length === 1 ? "" : "s"} for you
+            </Badge>
+          )}
           {st.overall_risk && (
             <Badge className={RISK_STYLE[st.overall_risk]?.cls}>Risk: {RISK_STYLE[st.overall_risk]?.label}</Badge>
           )}

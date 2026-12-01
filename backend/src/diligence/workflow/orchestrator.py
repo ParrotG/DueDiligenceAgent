@@ -5,9 +5,9 @@ decides what to research (see :mod:`.investigation`).
 
 ::
 
-    NEW ─► CLARIFYING ─► AWAIT_SCOPE ──confirm──► INVESTIGATING ◄──continue── AWAIT_BUDGET
-              ▲              │reply                    │ finish        budget ──┘   │finish
-              └──────────────┘                         ▼                            ▼
+    NEW ─► CLARIFYING ─► AWAIT_SCOPE ──confirm──► INVESTIGATING (supervisor, research, reviewer)
+              ▲              │reply                    │ finish
+              └──────────────┘                         ▼
                                                 SYNTHESIZING (writer + illustrator sub-agent)
                                                        ▼
              DONE ◄──accept── AWAIT_REVIEW ◄── PUBLISHING ◄── ILLUSTRATING (figure revisions)
@@ -26,27 +26,28 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..render import render_report, render_scope
-from ..report.blocks import apply_edits
+from ..report.blocks import apply_edits, lint_report
 from ..report.citations import clean_citations
 from ..report.publisher import publish
-from ..roles.board import budget_line
 from ..roles.clarify import run_clarify
-from ..roles.editor import run_editor
+from ..roles.editor import fix_rendering, run_editor
 from ..roles.illustrator import run_illustration
 from ..roles.synthesizer import run_synthesis
 from ..schemas import AnnotationRecord, CaseScope, QuestionRecord, ScopeQuestion
 from ..storage.store import CaseStatus as S
-from .investigation import STATE_KEY, Investigation
+from .investigation import Investigation
 
 STAGES = ("scope", "investigation", "report")
-_WAITING = (S.AWAIT_SCOPE, S.AWAIT_BUDGET, S.AWAIT_REVIEW)
+_WAITING = (S.AWAIT_SCOPE, S.AWAIT_REVIEW)
+# A status of earlier versions (token budget checkpoint); such cases resume the investigation.
+_LEGACY_BUDGET = "await_budget_decision"
 _PAUSE_AT = {"scope": S.INVESTIGATING, "investigation": S.SYNTHESIZING}
 
 
 @dataclass
 class Interrupt:
     id: int
-    kind: str                      # confirm_scope | budget | review_report
+    kind: str                      # confirm_scope | review_report
     payload: dict[str, Any]
     actions: list[str] = field(default_factory=list)
 
@@ -62,11 +63,10 @@ class Outcome:
 
 ACTIONS = {
     "confirm_scope": ["confirm", "reply"],
-    "budget": ["continue", "finish"],
     "review_report": ["accept", "revise", "figures", "research"],
 }
 RETRYABLE_TASK_STATUSES = ("failed", "partial")
-_AFTER_SCOPE = (S.INVESTIGATING, S.AWAIT_BUDGET, S.SYNTHESIZING, S.ILLUSTRATING, S.PUBLISHING, S.AWAIT_REVIEW,
+_AFTER_SCOPE = (S.INVESTIGATING, S.SYNTHESIZING, S.ILLUSTRATING, S.PUBLISHING, S.AWAIT_REVIEW,
                 S.DONE, S.FAILED)
 
 
@@ -90,8 +90,7 @@ class Orchestrator:
         if not request:
             raise ValueError("empty request")
         case_id = self.store.create_case(request, title=request[:80])
-        self.store.update_meta(case_id, clarify=[{"role": "user", "text": request}],
-                               token_budget=self.wf.token_budget)
+        self.store.update_meta(case_id, clarify=[{"role": "user", "text": request}])
         self._emit(case_id, "case_created", f"case {case_id} created", data={"request": request})
         return case_id
 
@@ -103,6 +102,10 @@ class Orchestrator:
             if case is None:
                 raise KeyError(f"unknown case {case_id}")
             status = case["status"]
+            if status == _LEGACY_BUDGET:
+                self._resolve(case_id, {"action": "continue"})
+                self.store.set_status(case_id, S.INVESTIGATING)
+                continue
             if self.stop_after and _PAUSE_AT.get(self.stop_after) == status and response is None:
                 return Outcome(case_id, status, paused=True, message=f"paused after stage '{self.stop_after}'")
             if response is None and status not in _WAITING and status != S.DONE and self.pause_check():
@@ -120,11 +123,6 @@ class Orchestrator:
             elif status == S.INVESTIGATING:
                 if (out := await self._investigate(case_id)) is not None:
                     return out
-            elif status == S.AWAIT_BUDGET:
-                if response is None:
-                    return self._pending(case_id, status)
-                self._on_budget_response(case_id, response)
-                response = None
             elif status == S.SYNTHESIZING:
                 await self._synthesize(case_id)
             elif status == S.ILLUSTRATING:
@@ -173,8 +171,7 @@ class Orchestrator:
         version, scope, _ = self.store.latest_scope(case_id)
         meta = self.store.get_meta(case_id)
         return {"version": version, "scope": scope.model_dump(), "markdown": render_scope(scope),
-                "conversation": meta.get("clarify") or [],
-                "token_budget": int(meta.get("token_budget") or self.wf.token_budget)}
+                "conversation": meta.get("clarify") or []}
 
     def _on_scope_response(self, case_id: str, response: dict[str, Any], auto: bool = False) -> None:
         action = response.get("action")
@@ -211,8 +208,6 @@ class Orchestrator:
             qid = self.store.new_board_id(case_id, "question")
             self.store.save_item(case_id, "question", QuestionRecord(
                 id=qid, question=q.question, why=q.why, origin="clarify" if q.question in proposed else "user"))
-        if (budget := response.get("token_budget")) is not None:
-            self.store.update_meta(case_id, token_budget=max(0, int(budget)))
         notes = (response.get("notes") or "").strip()
         if notes:
             Investigation(self.services, case_id, emit=self._emit_fn(case_id)).add_news(f"Notes from the user: {notes}")
@@ -229,43 +224,9 @@ class Orchestrator:
         if result == "paused":
             self._emit(case_id, "run", "paused during the investigation", data={"paused": True})
             return Outcome(case_id, S.INVESTIGATING, paused=True, message="paused during the investigation")
-        if result == "budget":
-            self.store.set_status(case_id, S.AWAIT_BUDGET)
-            if self.auto:
-                self._on_budget_response(case_id, {"action": "finish"}, auto=True)
-                return None
-            line, share = budget_line(self.services, case_id)
-            st = self.store.get_meta(case_id).get(STATE_KEY) or {}
-            open_qs = [q.model_dump() for q in self.store.list_items(case_id, "question", statuses=["open", "partial"])]
-            return self._interrupt(case_id, "budget", {"usage": line, "share": share, "plan": st.get("plan", ""),
-                                                       "open_questions": open_qs,
-                                                       "token_budget": int(self.store.get_meta(case_id).get("token_budget") or 0)})
         self.store.set_status(case_id, S.SYNTHESIZING)
         self._emit(case_id, "stage", "investigation complete", stage="investigating")
         return None
-
-    def _on_budget_response(self, case_id: str, response: dict[str, Any], auto: bool = False) -> None:
-        action = response.get("action")
-        inv = Investigation(self.services, case_id, emit=self._emit_fn(case_id))
-        if action == "continue":
-            meta = self.store.get_meta(case_id)
-            budget = int(meta.get("token_budget") or self.wf.token_budget)
-            extra = int(response.get("extra_tokens") or max(budget // 2, 1_000_000))
-            self.store.update_meta(case_id, token_budget=budget + extra)
-            inv.add_news(f"The user approved {extra:,} more tokens (new reference budget {budget + extra:,})."
-                         + (f" Note from the user: {response['notes']}" if response.get("notes") else ""))
-            self._resolve(case_id, response)
-            self.store.set_status(case_id, S.INVESTIGATING)
-            self._emit(case_id, "human", f"budget extended by {extra:,} tokens", stage="investigating")
-        elif action == "finish":
-            for row in self.store.list_tasks(case_id, status=("pending", "running")):
-                self.store.update_task(case_id, row["id"], status="cancelled", error="finished by the user")
-            self._resolve(case_id, response)
-            self.store.set_status(case_id, S.SYNTHESIZING)
-            self._emit(case_id, "human", "investigation finished at the budget" + (" (auto)" if auto else ""),
-                       stage="investigating")
-        else:
-            raise ValueError(f"unknown budget action {action!r}; expected one of {ACTIONS['budget']}")
 
     # ----------------------------------------------------------------- report
     async def _synthesize(self, case_id: str) -> None:
@@ -280,6 +241,15 @@ class Orchestrator:
         version = (previous[0] + 1) if previous else 1
         report = await run_synthesis(self.services, case_id, version, instructions=instructions,
                                      previous=previous[1] if previous else None, language=self.wf.report_language)
+        figures = self.store.list_figures(case_id, report_version=version, statuses=["selected"])
+        fixed = await fix_rendering(self.services, case_id, report, figures, language=self.wf.report_language,
+                                    emit=lambda k, m: self._emit(case_id, k, m, stage="synthesizing"))
+        report = fixed.report
+        for fig in figures:
+            if fig.id in fixed.dropped_figures or fig.id in fixed.captions:
+                fig = fig.model_copy(update={"caption": fixed.captions.get(fig.id, fig.caption),
+                                             "status": "rejected" if fig.id in fixed.dropped_figures else fig.status})
+                self.store.save_figure(fig)
         figures = self.store.list_figures(case_id, report_version=version, statuses=["selected"])
         markdown = render_report(self.store, case_id, report, version, figures=figures)
         saved = self.store.save_report(case_id, report, markdown)
@@ -296,6 +266,7 @@ class Orchestrator:
         """Reviewer revision through the editor. True = done (new version, figures carried over);
         False = the editor routed to a full rewrite (or failed) and the writer takes over."""
         old_version, report = previous[0], previous[1]
+        layout = (meta.get("layout_review") or {}).get(str(old_version)) or []
         notes = [n for n in (self.store.get_annotation(case_id, i) for i in meta.get("revision_annotations") or [])
                  if n is not None]
         figures = self.store.list_figures(case_id, report_version=old_version, statuses=["selected"])
@@ -304,7 +275,7 @@ class Orchestrator:
         try:
             plan = await run_editor(self.services, case_id, report, old_version,
                                     feedback=meta.get("revision_feedback") or "", notes=notes, figures=figures,
-                                    language=self.wf.report_language)
+                                    language=self.wf.report_language, layout=layout)
         except Exception as exc:  # noqa: BLE001 - the full rewrite is the fallback
             self._emit(case_id, "warning", f"editor failed ({type(exc).__name__}: {exc}); rewriting the report",
                        stage="synthesizing")
@@ -320,6 +291,13 @@ class Orchestrator:
                                            "rewriting the report", stage="synthesizing")
             return False
         removed = clean_citations(result.report, allowed)
+        fixed = await fix_rendering(self.services, case_id, result.report, figures, language=self.wf.report_language,
+                                    edit_problems=result.problems,
+                                    emit=lambda k, m: self._emit(case_id, k, m, stage="synthesizing"))
+        result.report = fixed.report
+        result.captions.update(fixed.captions)
+        result.dropped_figures |= fixed.dropped_figures
+        result.applied += fixed.applied
         new_version = old_version + 1
         carried = []
         for fig in figures:  # same files, new records for the new version
@@ -336,7 +314,8 @@ class Orchestrator:
                                revision_annotations=None)
         self._write_report_file(case_id, version, markdown)
         self.store.set_status(case_id, S.PUBLISHING)
-        problems = result.problems + ([f"removed {removed} citation(s) to unknown references"] if removed else [])
+        problems = result.problems + ([f"removed {removed} citation(s) to unknown references"] if removed else []) \
+            + [f"{b}: {m}" for b, m in fixed.remaining]
         self._emit(case_id, "report_drafted",
                    f"report v{version} revised in place ({len(result.applied)} edit(s)): {plan.summary}",
                    stage="synthesizing",
@@ -384,7 +363,8 @@ class Orchestrator:
         figures = [{"id": f.id, "kind": f.kind, "title": f.title, "section": f.section, "caption": f.caption}
                    for f in self.store.list_figures(case_id, report_version=version, statuses=["selected"])]
         return {"version": version, "markdown": markdown, "overall_risk": report.overall_risk,
-                "files": files, "figures": figures, "layout_review": layout}
+                "files": files, "figures": figures, "layout_review": layout,
+                "render_issues": [{"block": b, "problem": m} for b, m in lint_report(report)]}
 
     async def _on_review_response(self, case_id: str, response: dict[str, Any], auto: bool = False) -> None:
         action = response.get("action")
@@ -514,7 +494,7 @@ class Orchestrator:
     def _pending(self, case_id: str, status: str) -> Outcome:
         pending = self.store.pending_interrupt(case_id)
         if pending is None:  # e.g. config changed while paused: rebuild the checkpoint
-            kind = {S.AWAIT_SCOPE: "confirm_scope", S.AWAIT_BUDGET: "budget", S.AWAIT_REVIEW: "review_report"}[status]
+            kind = {S.AWAIT_SCOPE: "confirm_scope", S.AWAIT_REVIEW: "review_report"}[status]
             return self._interrupt(case_id, kind, self._payload_for(case_id, kind))
         kind = pending["kind"]
         return Outcome(case_id, status, interrupt=Interrupt(pending["id"], kind, pending["payload"], ACTIONS[kind]))
@@ -522,10 +502,6 @@ class Orchestrator:
     def _payload_for(self, case_id: str, kind: str) -> dict[str, Any]:
         if kind == "confirm_scope":
             return self._scope_payload(case_id)
-        if kind == "budget":
-            line, share = budget_line(self.services, case_id)
-            return {"usage": line, "share": share, "plan": "", "open_questions": [],
-                    "token_budget": int(self.store.get_meta(case_id).get("token_budget") or 0)}
         return self._review_payload(case_id, self.store.latest_report(case_id)[0])
 
     def _resolve(self, case_id: str, response: dict[str, Any]) -> None:

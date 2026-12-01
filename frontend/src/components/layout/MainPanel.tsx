@@ -54,9 +54,6 @@ export function MainPanel() {
             {t.key === "activity" && lanesRunning > 0 && (
               <span className="rounded-full bg-accent-2 px-1.5 text-[10.5px] text-white tabular-nums">{lanesRunning}</span>
             )}
-            {t.key === "board" && (live.state?.user_questions.length ?? 0) > 0 && (
-              <span className="size-1.5 rounded-full bg-warning" />
-            )}
             {t.key === "report" && live.state?.interrupt?.kind === "review_report" && (
               <span className="size-1.5 rounded-full bg-warning" />
             )}

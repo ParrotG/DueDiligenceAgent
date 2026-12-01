@@ -84,13 +84,12 @@ async def test_human_in_the_loop_flow(services):
     assert again.interrupt.id == out.interrupt.id
 
     # confirm with an edited selection: drop Q2, add a question of the user's own
-    out = await orch.advance(case_id, {"action": "confirm", "token_budget": 5_000_000, "questions": [
+    out = await orch.advance(case_id, {"action": "confirm", "questions": [
         {"question": "Is Acme Water involved in material litigation since 2019?", "why": "supplier risk"},
         {"question": "Has Acme Water lost major contracts?", "why": ""}]})
     assert out.interrupt.kind == "review_report"
     qs = store.list_items(case_id, "question")
     assert [(q.id, q.origin) for q in qs] == [("Q1", "clarify"), ("Q2", "user")]
-    assert store.get_meta(case_id)["token_budget"] == 5_000_000
 
     # ask for more research -> the supervisor gets a new question, report v2
     model = services.model_provider.model
@@ -122,30 +121,15 @@ async def test_human_in_the_loop_flow(services):
     assert out.status == "done"
 
 
-async def test_budget_checkpoint(services):
-    services.settings.workflow.token_budget = 500       # reached by the first supervisor round
-    orch = Orchestrator(services)
-    case_id = await orch.start("Due diligence on Acme Water")
-    out = await orch.advance(case_id)
-    out = await orch.advance(case_id, {"action": "confirm"})
-    assert out.interrupt.kind == "budget" and out.status == "await_budget_decision"
-    assert "reference budget 500" in out.interrupt.payload["usage"]
-    assert all(t["status"] == "pending" for t in services.store.list_tasks(case_id))   # nothing started
-    out = await orch.advance(case_id, {"action": "continue", "extra_tokens": 10_000_000})
-    assert services.store.get_meta(case_id)["token_budget"] == 10_000_500
-    assert out.interrupt.kind == "review_report"
-    assert all(t["status"] == "done" for t in services.store.list_tasks(case_id))
-
-
-async def test_budget_finish_writes_the_report_from_what_exists(services):
-    services.settings.workflow.token_budget = 500
-    orch = Orchestrator(services)
+async def test_legacy_budget_status_resumes_the_investigation(services):
+    orch = Orchestrator(services, stop_after="scope")
     case_id = await orch.start("Due diligence on Acme Water")
     await orch.advance(case_id)
-    await orch.advance(case_id, {"action": "confirm"})
-    out = await orch.advance(case_id, {"action": "finish"})
+    out = await orch.advance(case_id, {"action": "confirm"})
+    assert out.paused
+    services.store.set_status(case_id, "await_budget_decision")   # written by earlier versions
+    out = await Orchestrator(services).advance(case_id)
     assert out.interrupt.kind == "review_report"
-    assert {t["status"] for t in services.store.list_tasks(case_id)} == {"cancelled"}
 
 
 async def test_stop_after_and_resume(services):

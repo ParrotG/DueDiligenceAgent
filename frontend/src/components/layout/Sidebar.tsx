@@ -79,6 +79,11 @@ function CaseRow({ c, active, onSelect }: { c: CaseSummary; active: boolean; onS
         <span className={cn(c.pending && "font-medium text-[#8a6100]")}>
           {c.pending ? "Needs review" : STATUS_LABEL[c.status] ?? c.status}
         </span>
+        {c.open_questions > 0 && (
+          <Badge className="bg-warning-soft px-1 py-0 text-[10px] text-[#8a6100]">
+            {c.open_questions} question{c.open_questions === 1 ? "" : "s"}
+          </Badge>
+        )}
         {risk && <Badge className={cn("px-1 py-0 text-[10px]", risk.cls)}>{risk.label}</Badge>}
         <span className="ml-auto tabular-nums">{fmtDate(c.updated_at)}</span>
       </div>
@@ -106,7 +111,7 @@ function CaseMenu({ c }: { c: CaseSummary }) {
     <Popover.Root onOpenChange={() => setConfirm(false)}>
       <Popover.Trigger asChild>
         <button onClick={(e) => e.stopPropagation()} aria-label="Case actions"
-                className="rounded p-0.5 text-ink-3 opacity-0 group-hover:opacity-100 hover:bg-line hover:text-ink data-[state=open]:opacity-100">
+                className="rounded p-0.5 text-ink-3/70 group-hover:text-ink-2 hover:bg-line hover:text-ink data-[state=open]:bg-line data-[state=open]:text-ink">
           <MoreHorizontal className="size-4" />
         </button>
       </Popover.Trigger>

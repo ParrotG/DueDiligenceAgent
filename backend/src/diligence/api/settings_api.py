@@ -46,8 +46,6 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
     "Workflow": [
         ("workflow.confirm_scope", "Confirm scope", "Stop for a human to agree on the subject and the questions."),
         ("workflow.review_report", "Review report", "Stop for a human after the report."),
-        ("workflow.token_budget", "Reference token budget", "Per case; the supervisor plans with it and asks before "
-                                                             "going beyond it (0 = none)."),
         ("workflow.max_parallel_research", "Parallel research agents", ""),
         ("workflow.max_research_tasks", "Research tasks (reference)", "Guide for the supervisor, not a hard limit."),
         ("workflow.supervisor_max_rounds", "Supervisor max rounds", ""),
@@ -58,6 +56,8 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("workflow.illustrator_max_turns", "Illustrator max turns", ""),
         ("workflow.light_revisions", "Light revisions", "The editor applies local report fixes itself; "
                                                        "only report-wide changes trigger a full rewrite."),
+        ("workflow.render_fix_rounds", "Render-fix rounds", "Editor rounds fixing raw Markdown / broken tables "
+                                                            "found by the render check (0 = report only)."),
     ],
     "Research": [
         ("search.backend", "Search backend", "DDGS backend ('auto' rotates engines)."),

@@ -39,7 +39,7 @@ export const STATUS_LABEL: Record<string, string> = {
   clarifying: "Scoping",
   await_scope_confirmation: "Scope review",
   investigating: "Investigating",
-  await_budget_decision: "Budget decision",
+  await_budget_decision: "Investigating",
   synthesizing: "Writing",
   illustrating: "Illustrating",
   publishing: "Publishing",

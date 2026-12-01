@@ -4,11 +4,13 @@
 
     ┌─► supervisor round (board + news) ── spawns / closes tasks, writes answers & claims
     │        │ next = review / finish ──► reviewer (tasks keep running) ── finish blocked? ─┐
-    │        │ next = budget ──► drain running tasks ──► return "budget" (ask the user)      │
     │        ▼                                                                             │
-    │   start queued tasks (parallel slots; none past the budget)                          │
+    │   start queued tasks (parallel slots)                                                │
     │   wait for a task to finish ──► its report becomes news                              │
     └──────────────────────────────────────────────────────────────────────────────────────┘
+
+Token usage is only monitored (shown to the user), never used as a limit: the loop is bounded
+by ``supervisor_max_rounds`` (``max_research_tasks`` guides the supervisor) and the per-agent turn/search/fetch caps.
 
 The loop state (round, the supervisor's plan, undelivered news) lives in the case meta, so a
 stopped or crashed run resumes where it left off; tasks that were running are restarted.
@@ -19,7 +21,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable
 
-from ..roles.board import budget_line, task_report_block
+from ..roles.board import task_report_block
 from ..roles.research import run_research
 from ..roles.reviewer import run_review
 from ..roles.supervisor import run_supervisor_round
@@ -60,8 +62,7 @@ class Investigation:
 
     # ------------------------------------------------------------------ loop
     async def run(self) -> str:
-        """Run until the supervisor finishes ("finish"), needs a budget decision ("budget") or the
-        run is paused ("paused")."""
+        """Run until the supervisor finishes ("finish") or the run is paused ("paused")."""
         for t in self.store.list_tasks(self.case_id, status="running"):  # interrupted earlier
             self.store.update_task(self.case_id, t["id"], status="pending")
         try:
@@ -118,30 +119,19 @@ class Investigation:
                     self._launch()
                     continue  # respond to the review right away; launched tasks keep running
 
-            if turn.next == "budget":
-                self.emit("stage", "supervisor requests a budget decision", stage="investigating")
-                await self._drain()
-                return "budget"
             if self.pause_check():
                 await self._drain()
                 return "paused"
 
-            _, share = budget_line(self.services, self.case_id)
-            over = self._budget_set() and share >= 1
-            if not over:
-                self._launch()
+            self._launch()
             if not self.running:
-                pending = self.store.list_tasks(self.case_id, status="pending")
-                if over and pending:
-                    return "budget"
                 st = self.state()
                 st["idle"] += 1
                 if st["idle"] >= 3:
                     self.save(st)
                     self.emit("warning", "no research running and none dispatched; finishing", stage="investigating")
                     return "finish"
-                st["news"].append("No research is running or queued: dispatch research, or finish."
-                                  + (" The budget is used up: set next=\"budget\" or finish." if over else ""))
+                st["news"].append("No research is running or queued: dispatch research, or finish.")
                 self.save(st)
                 continue
             st = self.state()
@@ -150,9 +140,6 @@ class Investigation:
             await self._wait_any()
 
     # ------------------------------------------------------------------ helpers
-    def _budget_set(self) -> bool:
-        return int(self.store.get_meta(self.case_id).get("token_budget") or self.wf.token_budget) > 0
-
     async def _review(self, round_no: int, reason: str):
         st = self.state()
         recent = st.get("recent_reports", [])[-4:]
