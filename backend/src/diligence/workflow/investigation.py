@@ -66,6 +66,13 @@ class Investigation:
         for t in self.store.list_tasks(self.case_id, status="running"):  # interrupted earlier
             self.store.update_task(self.case_id, t["id"], status="pending")
         try:
+            if self.state().get("resume_with_source"):
+                # Give the existing research plan a chance to read the replacement before finish is reconsidered.
+                self._launch()
+                await self._drain()
+                state = self.state()
+                state.pop("resume_with_source", None)
+                self.save(state)
             return await self._loop()
         except BaseException:
             for task_id, fut in self.running.items():

@@ -282,7 +282,21 @@ class TimelineEntry(BaseModel):
     refs: list[int]
 
 
+class OwnershipDisclosure(BaseModel):
+    statement: str = Field(description="Exact ownership or voting-control claim as printed in the report.")
+    reference: int = Field(description="Case reference number for the original document.")
+    holder: str
+    entity: str
+    metric: Literal["voting_rights", "shareholding", "control", "other"]
+    value: str
+    as_of: str
+    quote: str = Field(description="Verbatim passage in the original supporting this statement.")
+
+
 class FinalReport(BaseModel):
+    ownership_disclosures: list[OwnershipDisclosure] = Field(default_factory=list, description=(
+        "Register each material ownership figure or conclusion about voting control in the report. "
+        "Use the case reference numbers and as-of dates. Use an empty list for unrelated reports."))
     storyline: str = Field(description="Internal outline written first: the core judgement, the 3-5 supporting "
                                        "arguments and what the reader must take away. Not printed.")
     title: str

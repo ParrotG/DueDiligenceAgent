@@ -140,3 +140,38 @@ async def test_stop_after_and_resume(services):
     assert services.store.latest_report(case_id) is None
     out = await Orchestrator(services, auto=True).advance(case_id)
     assert out.status == "done"
+
+
+async def test_zero_sources_after_research_pauses_even_in_auto_and_resumes_plan(services):
+    from .test_case_eval import ISSUER, install_voting_case
+    from .fakes import SCOPE
+    from diligence.web.fetch import FetchError
+
+    install_voting_case(services, [ISSUER])
+    model = services.model_provider.model
+
+    # Scoping identifies the subject without fetching any document.
+    model._clarify = lambda text, outs: model._final({
+        "message": "The subject is Acme Water Ltd.", "scope": SCOPE, "questions_for_user": []})
+    fetch_original = services.fetcher.fetch
+
+    async def unavailable(url, **options):
+        raise FetchError("HTTP 404", status=404)
+
+    services.fetcher.fetch = unavailable
+    orch = Orchestrator(services, auto=True)
+    cid = await orch.start("Investigate Acme Water's voting rights.")
+    out = await orch.advance(cid)
+    assert out.status == "awaiting_source" and out.interrupt.kind == "supply_source"
+    store = services.store
+    assert not store.latest_report(cid) and not store.list_sources(cid)
+    assert "synthesizer" not in model.calls
+    scope_version = store.latest_scope(cid)[0]
+    tasks = [t["id"] for t in store.list_tasks(cid)]
+    assert tasks
+    services.fetcher.fetch = fetch_original
+    resumed = await Orchestrator(services, auto=True).advance(cid, {"action": "supply", "url": ISSUER})
+    assert resumed.status == "done" and store.latest_scope(cid)[0] == scope_version
+    assert [t["id"] for t in store.list_tasks(cid)] == tasks
+    assert "55%" in store.latest_report(cid)[1].executive_summary
+    assert store.list_references(cid)[0].source_id == store.list_sources(cid)[0].id

@@ -283,11 +283,14 @@ class _Transaction:
 
     def __enter__(self) -> sqlite3.Connection:
         self.db.lock.acquire()
-        self.db.conn.execute("BEGIN")
+        # A checkpoint can update case metadata inside the same transaction.
+        self.db.conn.execute("SAVEPOINT diligence_write")
         return self.db.conn
 
     def __exit__(self, exc_type, exc, tb) -> None:
         try:
-            self.db.conn.execute("ROLLBACK" if exc_type else "COMMIT")
+            if exc_type is not None:
+                self.db.conn.execute("ROLLBACK TO diligence_write")
+            self.db.conn.execute("RELEASE diligence_write")
         finally:
             self.db.lock.release()

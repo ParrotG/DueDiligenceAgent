@@ -242,7 +242,7 @@ def add_annotation(
 @function_tool(needs_approval=True)
 async def respond_to_checkpoint(
     w: RunContextWrapper[CopilotContext],
-    action: Literal["confirm", "reply", "accept", "revise", "figures", "research"],
+    action: Literal["supply", "confirm", "reply", "accept", "revise", "figures", "research"],
     text: str = "",
     questions: list[str] | None = None,
     annotation_ids: list[str] | None = None,
@@ -250,7 +250,7 @@ async def respond_to_checkpoint(
     """Answer the open workflow checkpoint and continue the investigation (needs the reviewer's approval).
 
     Args:
-        action: scope: confirm | reply; report: accept | revise | figures | research.
+        action: missing source: supply (public URL in text); scope: confirm | reply; report: accept | revise | figures | research.
         text: Reply to the clarify agent (reply), notes (confirm), or feedback / revision
             instructions (revise, figures; required unless annotations are given).
         questions: scope confirm: the final list of questions (default: as proposed); report research:
@@ -265,7 +265,9 @@ async def respond_to_checkpoint(
         return "There is no open checkpoint right now."
     response: dict[str, Any] = {"action": action}
     kind = pending["kind"]
-    if kind == "confirm_scope":
+    if kind == "supply_source":
+        response["url"] = text
+    elif kind == "confirm_scope":
         if action == "reply":
             response["text"] = text
         else:

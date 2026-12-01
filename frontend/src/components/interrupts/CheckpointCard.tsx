@@ -9,12 +9,14 @@ import { cn, humanize } from "@/lib/utils";
 import { Badge, Button, ErrorNote, Input, Spinner, Textarea } from "../ui";
 
 const TITLES: Record<InterruptKind, { title: string; icon: React.ReactNode }> = {
+  supply_source: { title: "Supply a readable original", icon: <AlertTriangle className="size-4" /> },
   confirm_scope: { title: "Agree on the investigation", icon: <MessagesSquare className="size-4" /> },
   review_report: { title: "Review the report", icon: <FileCheck2 className="size-4" /> },
 };
 
 export function CheckpointCard({ caseId, interruptId, kind }: { caseId: string; interruptId: number; kind: InterruptKind }) {
   const pending = useQuery({ queryKey: ["interrupt", caseId, interruptId], queryFn: () => api.interrupt(caseId) });
+  const [url, setUrl] = useState("");
   const [sent, setSent] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const qc = useQueryClient();
@@ -41,6 +43,18 @@ export function CheckpointCard({ caseId, interruptId, kind }: { caseId: string; 
         </div>
       ) : pending.data && (
         <>
+          {kind === "supply_source" && (
+            <form className="space-y-2" onSubmit={(e) => {
+              e.preventDefault();
+              submit({ action: "supply", url: url.trim() }, "replacement source");
+            }}>
+              <p>{pending.data.payload.message}</p>
+              {pending.data.payload.detail && <p>{pending.data.payload.detail}</p>}
+              <Input type="url" required aria-label="Replacement source URL" placeholder="https://"
+                     value={url} onChange={(e) => setUrl(e.target.value)} />
+              <Button type="submit" disabled={!url.trim()}>Check source and continue</Button>
+            </form>
+          )}
           {kind === "confirm_scope" && <ScopeReview payload={pending.data.payload} onSubmit={submit} />}
           {kind === "review_report" && <ReportReview caseId={caseId} payload={pending.data.payload} onSubmit={submit} />}
         </>

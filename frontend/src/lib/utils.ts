@@ -37,6 +37,7 @@ export function humanize(s: string): string {
 export const STATUS_LABEL: Record<string, string> = {
   new: "New",
   clarifying: "Scoping",
+  awaiting_source: "Waiting for a source",
   await_scope_confirmation: "Scope review",
   investigating: "Investigating",
   await_budget_decision: "Investigating",

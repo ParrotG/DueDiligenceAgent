@@ -65,7 +65,9 @@ class FetchedDocument:
 
 
 class FetchError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class Fetcher:
@@ -150,7 +152,7 @@ class Fetcher:
                 raise FetchError(f"HTTP {doc.status} for {url}: the site refuses automated access; "
                                  "look for the same document elsewhere (official site, registry, other outlets)")
             if doc.status >= 400:
-                raise FetchError(f"HTTP {doc.status} for {url}")
+                raise FetchError(f"HTTP {doc.status} for {url}", status=doc.status)
             if not doc.text.strip():
                 raise FetchError(f"no extractable text at {url} (HTTP {doc.status})")
         doc = self._truncate(doc)

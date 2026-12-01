@@ -127,6 +127,8 @@ async def fetch_page(ctx: RunContextWrapper[AgentContext], url: str, render: boo
         try:
             doc = await c.services.fetcher.fetch(url, render=render)
         except FetchError as exc:
+            if c.role == "clarify" and exc.status == 404:
+                c.services.store.update_meta(c.case_id, missing_scope_source=url)
             return f"Fetch failed: {exc}"
         except Exception as exc:  # network errors of all kinds
             return f"Fetch failed: {type(exc).__name__}: {exc}"

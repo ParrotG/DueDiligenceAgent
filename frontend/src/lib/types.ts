@@ -2,7 +2,7 @@
 
 export type Level = "high" | "medium" | "low";
 export type OverallRisk = "high" | "elevated" | "moderate" | "low" | "insufficient_information";
-export type InterruptKind = "confirm_scope" | "review_report";
+export type InterruptKind = "supply_source" | "confirm_scope" | "review_report";
 
 export interface CaseSummary {
   id: string;

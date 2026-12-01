@@ -44,8 +44,8 @@ Editor ── local changes applied block by block (figures kept, straight to Pu
 Key design points:
 
 * **Questions first**: the clarify agent and the user agree on bounded, answerable questions
-  before any research starts. It is the only blocking checkpoint before the report review; later
-  questions from the agents never block the work (they state the default they assume).
+  before any research starts. When no original can be read, the case pauses for a replacement public URL,
+  even in auto mode. Other questions from the agents never block the work (they state the default they assume).
 * **Supervisor and reviewer**: the supervisor works like an investigator: it spots anomalies,
   proposes explanations, prioritises them by decision impact and dispatches research that looks for
   supporting and disconfirming evidence. The reviewer tests the inference, looks for alternative
@@ -256,6 +256,18 @@ Reports are written to `data/cases/<case_id>/reports/report_v<N>.{md,html,pdf}`;
 cd backend
 uv run pytest -q
 ```
+
+To replay the three evidence-review cases from `backend/`, run
+`uv run pytest -q -s tests/test_case_eval.py`. Each case prints its expected and observed behaviour.
+The replay uses scripted model responses, fixed public-document fixtures and the application workflow.
+It checks entity clarification, preservation of conflicting dated disclosures (55% vs 45%) and
+recovery from a missing original. A failed assertion returns a nonzero exit status.
+
+During scoping, an HTTP 404 with no archived original opens the source checkpoint immediately.
+If a research pass finishes without a readable source, it opens the same checkpoint. An inaccessible
+replacement keeps the case open. A readable link resumes scoping or the existing research plan.
+The report writer registers material ownership disclosures against numbered case references;
+quote, measure, holder, entity and date mismatches appear under information gaps for review.
 
 The test suite runs fully offline: a role-aware fake LLM and fake web layer drive the complete
 multi-agent workflow (clarify dialogue → supervisor rounds with parallel research → reviewer gate →

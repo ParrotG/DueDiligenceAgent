@@ -40,6 +40,7 @@ class CaseStatus:
 
     NEW = "new"
     CLARIFYING = "clarifying"
+    AWAIT_SOURCE = "awaiting_source"
     AWAIT_SCOPE = "await_scope_confirmation"
     INVESTIGATING = "investigating"
     SYNTHESIZING = "synthesizing"

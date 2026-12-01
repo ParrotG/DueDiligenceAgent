@@ -226,6 +226,11 @@ def _handle_interrupt(interrupt) -> dict:
     """Show an interrupt to the user and collect a decision."""
     p = interrupt.payload
     console.rule(f"[bold blue]Human review: {interrupt.kind}")
+    if interrupt.kind == "supply_source":
+        console.print(p["message"], markup=False)
+        if p.get("detail"):
+            console.print(p["detail"], markup=False)
+        return {"action": "supply", "url": _ask_text("Replacement source URL")}
     if interrupt.kind == "confirm_scope":
         convo = p.get("conversation") or []
         if convo and convo[-1].get("role") == "assistant":

@@ -29,16 +29,19 @@ from ..render import render_report, render_scope
 from ..report.blocks import apply_edits, lint_report
 from ..report.citations import clean_citations
 from ..report.publisher import publish
+from ..report.ownership import update_ownership_gaps
 from ..roles.clarify import run_clarify
 from ..roles.editor import fix_rendering, run_editor
 from ..roles.illustrator import run_illustration
 from ..roles.synthesizer import run_synthesis
 from ..schemas import AnnotationRecord, CaseScope, QuestionRecord, ScopeQuestion
 from ..storage.store import CaseStatus as S
+from ..web.fetch import FetchError
 from .investigation import Investigation
 
 STAGES = ("scope", "investigation", "report")
-_WAITING = (S.AWAIT_SCOPE, S.AWAIT_REVIEW)
+WAITING = {S.AWAIT_SCOPE: "confirm_scope", S.AWAIT_SOURCE: "supply_source", S.AWAIT_REVIEW: "review_report"}
+SOURCE_MESSAGE = "No readable original is available. Supply a public link to an official website or announcement."
 # A status of earlier versions (token budget checkpoint); such cases resume the investigation.
 _LEGACY_BUDGET = "await_budget_decision"
 _PAUSE_AT = {"scope": S.INVESTIGATING, "investigation": S.SYNTHESIZING}
@@ -47,7 +50,7 @@ _PAUSE_AT = {"scope": S.INVESTIGATING, "investigation": S.SYNTHESIZING}
 @dataclass
 class Interrupt:
     id: int
-    kind: str                      # confirm_scope | review_report
+    kind: str                      # confirm_scope | supply_source | review_report
     payload: dict[str, Any]
     actions: list[str] = field(default_factory=list)
 
@@ -62,6 +65,7 @@ class Outcome:
 
 
 ACTIONS = {
+    "supply_source": ["supply"],
     "confirm_scope": ["confirm", "reply"],
     "review_report": ["accept", "revise", "figures", "research"],
 }
@@ -108,13 +112,19 @@ class Orchestrator:
                 continue
             if self.stop_after and _PAUSE_AT.get(self.stop_after) == status and response is None:
                 return Outcome(case_id, status, paused=True, message=f"paused after stage '{self.stop_after}'")
-            if response is None and status not in _WAITING and status != S.DONE and self.pause_check():
+            if response is None and status not in WAITING and status != S.DONE and self.pause_check():
                 self._emit(case_id, "run", f"paused before stage '{status}'", data={"paused": True})
                 return Outcome(case_id, status, paused=True, message=f"paused before stage '{status}'")
 
             if status in (S.NEW, S.CLARIFYING):
                 if (out := await self._clarify(case_id)) is not None:
                     return out
+            elif status == S.AWAIT_SOURCE:
+                if response is None:
+                    return self._pending(case_id, status)
+                if (out := await self._receive_source(case_id, response)) is not None:
+                    return out
+                response = None
             elif status == S.AWAIT_SCOPE:
                 if response is None:
                     return self._pending(case_id, status)
@@ -124,6 +134,9 @@ class Orchestrator:
                 if (out := await self._investigate(case_id)) is not None:
                     return out
             elif status == S.SYNTHESIZING:
+                # Also protect cases paused at the writer boundary by an older version.
+                if not self.store.list_sources(case_id):
+                    return self._wait_for_source(case_id, S.INVESTIGATING)
                 await self._synthesize(case_id)
             elif status == S.ILLUSTRATING:
                 await self._illustrate(case_id)
@@ -159,6 +172,9 @@ class Orchestrator:
         if turn.scope.subject_name.strip():
             self.store.set_title(case_id, turn.scope.subject_name.strip())
         self.store.update_meta(case_id, clarify=history)
+        missing = self.store.get_meta(case_id).get("missing_scope_source")
+        if missing and not self.store.list_sources(case_id):
+            return self._wait_for_source(case_id, S.CLARIFYING, f"The original returned HTTP 404: {missing}")
         self.store.set_status(case_id, S.AWAIT_SCOPE)
         self._emit(case_id, "scope_ready", f"scope v{version}: {len(turn.scope.questions)} question(s) proposed",
                    stage="clarifying", data={"message": turn.message})
@@ -224,8 +240,51 @@ class Orchestrator:
         if result == "paused":
             self._emit(case_id, "run", "paused during the investigation", data={"paused": True})
             return Outcome(case_id, S.INVESTIGATING, paused=True, message="paused during the investigation")
+        if not self.store.list_sources(case_id):
+            return self._wait_for_source(case_id, S.INVESTIGATING)
         self.store.set_status(case_id, S.SYNTHESIZING)
         self._emit(case_id, "stage", "investigation complete", stage="investigating")
+        return None
+
+    def _wait_for_source(self, case_id: str, resume_stage: str, detail: str = "") -> Outcome:
+        payload = {"message": SOURCE_MESSAGE, "detail": detail, "resume_stage": resume_stage}
+        with self.store.db.transaction():
+            self.store.update_meta(case_id, source_request=payload)
+            self.store.set_status(case_id, S.AWAIT_SOURCE)
+            return self._interrupt(case_id, "supply_source", payload)
+
+    async def _receive_source(self, case_id: str, response: dict[str, Any]) -> Outcome | None:
+        request = self.store.get_meta(case_id)["source_request"]
+        stage = request["resume_stage"]
+        url = str(response.get("url") or "").strip()
+        if response.get("action") != "supply" or not url:
+            return self._wait_for_source(case_id, stage, "Enter a public HTTP(S) URL.")
+        try:
+            doc = await self.services.fetcher.fetch(url)
+        except (FetchError, ValueError) as exc:
+            return self._wait_for_source(case_id, stage, str(exc))
+        if not doc.text.strip():
+            return self._wait_for_source(case_id, stage, "No readable text at the supplied URL.")
+        source, _ = self.services.library.add(case_id, doc, added_by="user")
+        note = (f"The user supplied a replacement original: {source.id} ({source.final_url}). "
+                "Read the archived source and cite the passages that answer the original questions.")
+        with self.store.db.transaction():
+            if stage == S.CLARIFYING:
+                history = list(self.store.get_meta(case_id)["clarify"])
+                history.append({"role": "user", "text": note})
+                self.store.update_meta(case_id, clarify=history, missing_scope_source="")
+            else:
+                inv = Investigation(self.services, case_id, emit=self._emit_fn(case_id))
+                state = inv.state()
+                state.update(round=0, finish_reviews=0, idle=0, resume_with_source=True)
+                state["news"].append(note)
+                inv.save(state)
+                for task in self.store.list_tasks(case_id):
+                    if task["status"] != "cancelled" and not task["refs"]:
+                        self.store.update_task(case_id, task["id"], status="pending")
+            self._resolve(case_id, response)
+            self.store.set_status(case_id, stage)
+        self._emit(case_id, "source", note, data={"source_id": source.id, "url": source.final_url})
         return None
 
     # ----------------------------------------------------------------- report
@@ -251,6 +310,7 @@ class Orchestrator:
                                              "status": "rejected" if fig.id in fixed.dropped_figures else fig.status})
                 self.store.save_figure(fig)
         figures = self.store.list_figures(case_id, report_version=version, statuses=["selected"])
+        update_ownership_gaps(self.services, case_id, report)
         markdown = render_report(self.store, case_id, report, version, figures=figures)
         saved = self.store.save_report(case_id, report, markdown)
         if saved != version:  # figures were made for the expected version number
@@ -306,6 +366,7 @@ class Orchestrator:
             carried.append(fig.model_copy(update={
                 "id": self.store.next_id(case_id, "G"), "report_version": new_version,
                 "caption": result.captions.get(fig.id, fig.caption)}))
+        update_ownership_gaps(self.services, case_id, result.report)
         markdown = render_report(self.store, case_id, result.report, new_version, figures=carried)
         version = self.store.save_report(case_id, result.report, markdown)
         for fig in carried:
@@ -494,12 +555,14 @@ class Orchestrator:
     def _pending(self, case_id: str, status: str) -> Outcome:
         pending = self.store.pending_interrupt(case_id)
         if pending is None:  # e.g. config changed while paused: rebuild the checkpoint
-            kind = {S.AWAIT_SCOPE: "confirm_scope", S.AWAIT_REVIEW: "review_report"}[status]
+            kind = WAITING[status]
             return self._interrupt(case_id, kind, self._payload_for(case_id, kind))
         kind = pending["kind"]
         return Outcome(case_id, status, interrupt=Interrupt(pending["id"], kind, pending["payload"], ACTIONS[kind]))
 
     def _payload_for(self, case_id: str, kind: str) -> dict[str, Any]:
+        if kind == "supply_source":
+            return self.store.get_meta(case_id)["source_request"]
         if kind == "confirm_scope":
             return self._scope_payload(case_id)
         return self._review_payload(case_id, self.store.latest_report(case_id)[0])
