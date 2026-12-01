@@ -14,3 +14,15 @@ Build a clear narrative around the user's objective, highlighting the findings t
 matter and leaving out tangents. Cite direct original sources near the claims they
 support. If asked to revise a saved draft, apply the requested changes and preserve
 unaffected sections and citations. Use the report structure from initiating-coverage when relevant to the requested scope.
+
+Each document read with fetch_public_document or read_public_url carries an
+evidence_id (E1, E2, ...); evidence_register lists the ones read in this
+investigation. Cite the ID in square brackets, such as [E1], beside every
+shareholding, voting-rights or control conclusion. Call record_claim once for
+each such conclusion with the draft sentence, holder, company, metric, figure,
+the date the sentence asserts, the evidence ID and the full source sentence
+copied verbatim. Shareholding and voting rights are separate facts: state and
+register only what the source says, and name the missing measure as a gap.
+Use the control metric only for an interpretive conclusion about who controls
+the company. The application checks every claim against the evidence and shows
+unsupported claims to the reviewer.

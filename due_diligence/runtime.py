@@ -14,6 +14,7 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import errors, types
 
 from .config import ROOT, load_settings, make_client
+from .evidence import METRICS, Claim, add_evidence
 from .http_sources import fetch_document
 from .sources import (
     SUCCESS,
@@ -81,6 +82,7 @@ class ResearchAssistant:
         self.agent = make_workflow(
             model, [self.search_public_web, self.read_public_url, self.fetch_public_document, skills],
             self._current.get, self.settings, self._worker_source_limit, self.fetch_public_document,
+            evaluator_tools=[self.record_claim],
         )
         self._runner = InMemoryRunner(agent=self.agent, app_name=self.agent.name)
 
@@ -112,6 +114,17 @@ class ResearchAssistant:
                     lines.append(f"- {report.task.question} [{report.status}, rounds: {report.passes}]")
                     if report.stopping_reason or report.status != "complete":
                         lines.append(f"  {report.stopping_reason or report.assessment}")
+                if record.claim_checks:
+                    counts = {status: sum(c.status == status for c in record.claim_checks)
+                              for status in ("verified", "needs_review", "unverifiable")}
+                    lines.append("Claim checks: " + ", ".join(
+                        f"{count} {status.replace('_', ' ')}" for status, count in counts.items()
+                    ))
+                for check in record.claim_checks:
+                    where = f"{check.evidence_id}, {check.locator}" if check.locator else check.evidence_id
+                    lines.append(f"- {check.claim_id} [{check.status.replace('_', ' ')}] "
+                                 f"{check.statement} ({where})")
+                    lines.extend(f"  {issue}" for issue in check.issues)
                 return Turn(answer="\n".join(lines), record=record.model_copy(deep=True))
             turn = Turn()
             work = Investigation(
@@ -188,6 +201,12 @@ class ResearchAssistant:
         turn, work = self._current.get()
         if result["status"] == "retrieved" and result["text"].strip():
             work.record.has_retrieved_source = True
+            # Every slice the agents actually read gets an ID that the draft can cite.
+            evidence = add_evidence(
+                work.record.evidence, result.get("url") or url, result["text"],
+                page=result.get("page"), offset=result.get("offset") or 0,
+            )
+            result = {**result, "evidence_id": evidence.id}
         elif (result.get("http_status") == 404 and turn.stages[-1:] == ["research_brief"]):
             work.missing_brief_source = url
         return result
@@ -240,5 +259,38 @@ class ResearchAssistant:
         findings = event_text(event).strip()
         if not findings:
             return {"status": "no_findings", "url": checked_url}
-        self._current.get()[1].record.has_retrieved_source = True
-        return {"status": "retrieved", "url": checked_url, "findings": findings}
+        record = self._current.get()[1].record
+        record.has_retrieved_source = True
+        evidence = add_evidence(record.evidence, checked_url, findings, kind="url_context_summary")
+        return {"status": "retrieved", "url": checked_url, "findings": findings,
+                "evidence_id": evidence.id}
+
+    async def record_claim(
+        self, statement: str, holder: str, entity: str, metric: str, value: str,
+        as_of: str, evidence_id: str, quote: str,
+    ) -> dict:
+        """Register one key ownership or control conclusion in the draft for evidence checks.
+
+        statement: the draft sentence, including its [E#] citation.
+        holder: the shareholder or controller named in the conclusion.
+        entity: the company the conclusion is about.
+        metric: voting_rights, shareholding (ordinary shares or share capital), control
+            (an interpretive conclusion about who controls the company) or other.
+        value: the figure stated in the draft, such as 55%.
+        as_of: the date or reporting period the draft states the fact for.
+        evidence_id: the ID returned when the supporting document was read, such as E1.
+        quote: the source sentence copied verbatim from that evidence.
+        """
+        turn, work = self._current.get()
+        if turn.stages[-1:] != ["research_evaluator"]:
+            return {"status": "only_available_to_research_evaluator"}
+        if len(work.record.claims) >= self.settings.workflow.max_claims:
+            return {"status": "claim_limit"}
+        claim = Claim(
+            id=f"C{len(work.record.claims) + 1}", statement=statement.strip(), holder=holder.strip(),
+            entity=entity.strip(), metric=metric if metric in METRICS else "other",
+            value=value.strip(), as_of=as_of.strip(), evidence_id=evidence_id.strip().upper(),
+            quote=quote.strip(),
+        )
+        work.record.claims.append(claim)
+        return {"status": "recorded", "claim_id": claim.id}

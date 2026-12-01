@@ -38,6 +38,17 @@ flowchart TD
 
 `ResearchRecord` 保存 Brief、Plan、Worker Reports、草稿和审阅状态，可用 `/brief` 查看已记录的 Brief。同一实例的用户请求串行，每轮新建并在结束后释放 ADK 内存 Session。跨轮由 `ResearchAssistant` 持有案件快照和有限对话历史，进程退出或 `/reset` 后清空。持久证据库、Word 导出和 Web UI 可以围绕这些交接点接入。
 
+## 结论证据核验
+
+报告附上链接，不代表原文支持那句话。[evidence.py](../due_diligence/evidence.py) 先把范围限定在股权和投票控制权，逐条核验关键结论。
+
+- **证据台账**：`fetch_public_document` 和 `read_public_url` 每次成功读取，都在 `ResearchRecord.evidence` 中登记证据 ID、URL、PDF 页码或文本偏移和读到的原文切片，工具返回值同时带回 `evidence_id`。URL Context 的结果标为模型摘要，不当作原文。补链后重做 Brief 时，台账随案件保留。
+- **结论登记**：只有 Research Evaluator 拿到 `record_claim` 工具。草稿在每条持股、表决权或控制权结论旁标注 `[E1]`，并登记原句、持有人、公司、口径、比例、结论所指日期、证据 ID 和逐字摘录。Evaluator 收到的是带 ID 的证据摘录（`evidence_register`），不是完整原文。
+- **代码核验**：生成审阅稿时逐条检查：证据是否在本案读到，摘录能否定位到页码和段落，比例、公司主体、持有人是否一致，报告期是否与结论及 Brief 的 `reporting_period` 一致，摘录口径是否覆盖结论。「持有 55% 普通股」和「拥有 55% 表决权」按两个事实分别核实。结果分为 `verified`、`needs_review`、`unverifiable` 三类。
+- **交给审阅者**：「这段原文能否推出实际控制权」属于解释性判断，代码不下结论，一律列为待复核并附上原文。未通过的结论、没有证据 ID 的持股比例、引用了本案未读证据的句子，以及请求问到表决权却没有任何表决权证据的情况，都并入现有的证据缺口列表，`/status` 也会逐条显示。
+
+`python -m tests.claim_eval` 回放四个虚构案例：当期表决权明示（核验通过并带页码）、只披露普通股（持股可引用，表决权待复核）、引用上一报告期（标出期次不一致）、摘录在原文中找不到（标为无法核验）。
+
 ## 网络工具与技能
 
 Brief、Planner、Worker、本地评估和最终 Evaluator 都拥有完整的公开来源工具，按当前阶段的任务使用。
