@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CirclePause, CirclePlay, CircleStop, Coins, MessageCircleQuestion, Settings, ShieldCheck } from "lucide-react";
+import { Brain, CirclePause, CirclePlay, CircleStop, Coins, MessageCircleQuestion, Settings, ShieldCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { startCase } from "@/lib/live";
 import { useLiveCase, useUi } from "@/lib/store";
@@ -9,6 +9,7 @@ import { Badge, Button, Tip } from "../ui";
 export function TopBar() {
   const caseId = useUi((s) => s.caseId);
   const setSettingsOpen = useUi((s) => s.setSettingsOpen);
+  const setMemoryOpen = useUi((s) => s.setMemoryOpen);
   const live = useLiveCase(caseId);
   const st = live.state;
   const qc = useQueryClient();
@@ -77,6 +78,14 @@ export function TopBar() {
       ) : (
         <div className="flex-1 text-[13px] text-ink-3">No case selected</div>
       )}
+      <Tip content="Memory: lessons and preferences the agents learned">
+        <Button variant="ghost" size="icon" aria-label="Memory" className="relative" onClick={() => setMemoryOpen(true)}>
+          <Brain className="size-4" />
+          {!!st?.memory_pending && (
+            <span className="absolute top-1 right-1 size-2 rounded-full bg-[#8b5cf6]" title={`${st.memory_pending} waiting for you`} />
+          )}
+        </Button>
+      </Tip>
       <Tip content="Settings">
         <Button variant="ghost" size="icon" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
           <Settings className="size-4" />

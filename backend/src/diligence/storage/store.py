@@ -428,6 +428,9 @@ class CaseStore:
             conn.execute("DELETE FROM source_fts WHERE case_id=?", (case_id,))
             conn.execute("DELETE FROM spans WHERE case_id=?", (case_id,))
             conn.execute("DELETE FROM cases WHERE id=?", (case_id,))
+        from .lessons import LessonStore
+
+        LessonStore(self.db).delete_case(case_id)
 
     def list_reports(self, case_id: str) -> list[dict[str, Any]]:
         rows = self.db.query(

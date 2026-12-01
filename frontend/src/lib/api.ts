@@ -1,6 +1,7 @@
 import type {
   Annotation, AnnotationKind, Board, CaseEvent, CaseScope, CaseState, CaseSummary, ChatTurn, DiffResult, Figure,
-  PendingInterrupt, Reference, ReportVersion, SettingsView, Source, SystemCheck, TaskRow, Usage, UserQuestion,
+  Lesson, LessonNote, PendingInterrupt, Reference, ReportVersion, SettingsView, Source, SystemCheck, TaskRow, Usage,
+  UserQuestion,
 } from "./types";
 
 export class ApiError extends Error {
@@ -69,6 +70,22 @@ export const api = {
   saveSettings: (changes: Record<string, unknown>, reset: string[] = []) =>
     req<SettingsView>("PUT", "/api/settings", { changes, reset }),
   check: (probe = false) => req<SystemCheck>("GET", `/api/system/check?probe=${probe}`),
+  // memory (learned lessons / preferences)
+  lessons: (caseId?: string) =>
+    req<Lesson[]>("GET", `/api/memory${caseId ? `?case_id=${encodeURIComponent(caseId)}` : ""}`),
+  lesson: (lid: string) => req<Lesson>("GET", `/api/memory/${lid}`),
+  lessonsPending: (caseId: string) => req<Lesson[]>("GET", `/api/memory/pending?case_id=${encodeURIComponent(caseId)}`),
+  lessonNotes: (caseId?: string) =>
+    req<LessonNote[]>("GET", `/api/memory/notes${caseId ? `?case_id=${encodeURIComponent(caseId)}` : ""}`),
+  addLesson: (body: { text: string; kind: string; roles: string[]; scope: string; case_id?: string | null;
+                      when?: string; why?: string }) => req<Lesson>("POST", "/api/memory", body),
+  patchLesson: (lid: string, body: Partial<Pick<Lesson, "text" | "kind" | "roles" | "scope" | "case_id" | "when" |
+                                                       "why" | "status">>) =>
+    req<Lesson>("PATCH", `/api/memory/${lid}`, body),
+  decideLesson: (lid: string, approve: boolean) => req<Lesson>("POST", `/api/memory/${lid}/decision`, { approve }),
+  deleteLesson: (lid: string) => req<{ ok: boolean }>("DELETE", `/api/memory/${lid}`),
+  exportLessons: () => req<unknown[]>("GET", "/api/memory/export"),
+  importLessons: (items: unknown[]) => req<{ imported: number }>("POST", "/api/memory/import", items),
 };
 
 export const fileUrl = (caseId: string, rel: string, download = false) =>

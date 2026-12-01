@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from ..config import PROJECT_ROOT
 from ..services import Services
-from . import agui_workflow, copilot, routes, settings_api
+from . import agui_workflow, copilot, memory_api, routes, settings_api
 from .runs import RunManager
 from .state import case_state
 
@@ -30,6 +30,8 @@ def create_app(services: Services | None = None, *, web_dist: Path | None = None
         app.state.runs = RunManager(svc)
         svc.live.state_fn = lambda case_id: case_state(app.state.services, app.state.runs, case_id)
         app.state.approvals = None
+        if svc.memory is not None:
+            svc.memory.kick()  # nominations left pending by an earlier process
         try:
             yield
         finally:
@@ -42,6 +44,7 @@ def create_app(services: Services | None = None, *, web_dist: Path | None = None
     app.state.services = services
     app.include_router(routes.router)
     app.include_router(settings_api.router)
+    app.include_router(memory_api.router)
     app.include_router(agui_workflow.router)
     app.include_router(copilot.router)
 

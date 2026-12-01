@@ -22,7 +22,8 @@ from ..config import OVERRIDES_FILE, Settings
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-ROLES = ("clarify", "supervisor", "researcher", "reviewer", "synthesizer", "editor", "illustrator", "copilot")
+ROLES = ("clarify", "supervisor", "researcher", "reviewer", "synthesizer", "editor", "illustrator", "copilot",
+         "curator")
 
 # group -> [(path, label, help)]
 FIELDS: dict[str, list[tuple[str, str, str]]] = {
@@ -84,6 +85,15 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("sandbox.docker_memory", "Memory", "e.g. 2g"),
         ("sandbox.docker_cpus", "CPUs", ""),
         ("sandbox.exec_timeout_s", "Command timeout (s)", ""),
+    ],
+    "Memory": [
+        ("memory.enabled", "Learning", "Agents nominate lessons; the curator files them; prompts carry them."),
+        ("memory.max_per_role", "Lessons per prompt", "Most lessons injected into one agent's instructions."),
+        ("memory.max_notes_per_run", "Nominations per run", "How many lessons one agent run may nominate."),
+        ("memory.auto_activate_case", "Case lessons apply at once", "Off = every lesson waits for your approval. "
+                                                                    "Inferred lessons for all investigations "
+                                                                    "always wait."),
+        ("memory.curator_max_turns", "Curator max turns", ""),
     ],
     "Assistant": [
         ("api.copilot_max_turns", "Assistant max turns", "Tool turns of the case assistant per message."),

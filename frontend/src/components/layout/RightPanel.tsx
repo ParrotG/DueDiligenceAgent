@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import { AgentQuestionsCard } from "../interrupts/AgentQuestionsCard";
 import { CheckpointCard } from "../interrupts/CheckpointCard";
 import { CopilotPanel } from "../CopilotPanel";
+import { MemoryCard } from "../memory/MemoryCard";
 
 export function RightPanel() {
   const caseId = useUi((s) => s.caseId);
@@ -14,9 +15,10 @@ export function RightPanel() {
   }
   const interrupt = live.state?.interrupt;
   const questions = live.state?.user_questions ?? [];
+  const lessons = live.state?.memory_pending ?? 0;
   return (
     <div className="flex h-full flex-col">
-      {(interrupt || questions.length > 0) && (
+      {(interrupt || questions.length > 0 || lessons > 0) && (
         <div className={cn("shrink-0 overflow-y-auto border-b border-line scroll-thin",
                            interrupt?.kind === "confirm_scope" ? "max-h-[85%]" : "max-h-[62%]")}>
           {interrupt && (
@@ -25,6 +27,11 @@ export function RightPanel() {
           {questions.length > 0 && (
             <div className={cn(interrupt && "border-t border-line")}>
               <AgentQuestionsCard caseId={caseId} questions={questions} />
+            </div>
+          )}
+          {lessons > 0 && (
+            <div className={cn((interrupt || questions.length > 0) && "border-t border-line")}>
+              <MemoryCard caseId={caseId} />
             </div>
           )}
         </div>

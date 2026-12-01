@@ -13,6 +13,7 @@ from ..report.citations import clean_citations
 from ..schemas import CaseScope, FigureRequest, FinalReport, ReportSection
 from .board import claims_block, questions_block, reviews_block, scope_digest
 from .context import AgentContext
+from .memory_tools import note_lesson
 from .illustrator import place_figures, run_illustration
 from .prompts import SYNTHESIZER, build_instructions
 from .runner import run_agent
@@ -47,7 +48,8 @@ async def make_figures(ctx: RunContextWrapper[AgentContext], requests: list[Figu
     return f"{len(figs)} figure(s) selected; they are placed automatically:\n{summary}"
 
 
-SYNTH_TOOLS = [search_references, read_reference, read_source, find_in_source, read_pdf_pages, make_figures]
+SYNTH_TOOLS = [search_references, read_reference, read_source, find_in_source, read_pdf_pages, make_figures,
+               note_lesson]
 
 
 def build_synthesizer_agent(settings, language: str = "English") -> Agent[AgentContext]:

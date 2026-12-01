@@ -434,3 +434,100 @@ class AnnotationRecord(BaseModel):
     submitted_in: int | None = None    # report version whose revision request carried it
     created_at: str = ""
     updated_at: str = ""
+
+
+# --------------------------------------------------------------------------
+# Memory: lessons and preferences learned across runs (see diligence.memory)
+# --------------------------------------------------------------------------
+MEMORY_ROLES = ("clarify", "supervisor", "researcher", "reviewer", "synthesizer", "editor", "illustrator",
+                "copilot")
+LessonKind = Literal["preference", "lesson"]
+LessonScope = Literal["case", "global"]
+
+
+class LessonEvidence(BaseModel):
+    case_id: str = ""
+    by: str = ""                      # agent label that noted it, "user" or "curator"
+    note: str = ""                    # why / what happened
+    quote: str = ""                   # the user's own words, when the lesson comes from them
+    at: str = ""
+
+
+class LessonProposal(BaseModel):
+    """A change that waits for the user's approval (inferred changes to global memory)."""
+
+    action: Literal["promote", "update", "retire"]
+    text: str = ""
+    when: str = ""
+    roles: list[str] = Field(default_factory=list)
+    kind: str = ""
+    reason: str = ""
+    created_at: str = ""
+
+
+class LessonRecord(BaseModel):
+    """One learned preference or lesson (L#), injected into the prompts of its roles.
+
+    ``scope="case"`` applies only to ``case_id``; ``scope="global"`` to every investigation.
+    """
+
+    id: str
+    kind: LessonKind = "lesson"
+    scope: LessonScope = "case"
+    case_id: str | None = None
+    roles: list[str] = Field(default_factory=list)
+    text: str
+    when: str = ""                    # applicability condition ("" = always)
+    why: str = ""
+    origin: Literal["user", "inferred"] = "inferred"
+    status: Literal["proposed", "active", "rejected", "retired"] = "active"
+    evidence: list[LessonEvidence] = Field(default_factory=list)
+    proposal: LessonProposal | None = None
+    uses: int = 0
+    last_used: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class LessonNote(BaseModel):
+    """A nomination: something a working agent (or the case assistant) thinks should be learned."""
+
+    id: int = 0
+    case_id: str = ""
+    by: str = ""                      # agent label (researcher:T3, editor, copilot ...)
+    kind: LessonKind = "lesson"
+    text: str
+    why: str = ""
+    roles: list[str] = Field(default_factory=list)
+    applies_to: Literal["this_case", "any_case"] = "this_case"
+    user_quote: str = ""
+    user_context: str = ""            # the user's message the case assistant was answering (for verification)
+    status: Literal["pending", "done", "failed"] = "pending"
+    outcome: str = ""                 # what the curator did with it
+    lesson_id: str = ""
+    created_at: str = ""
+
+
+class CuratorDecision(BaseModel):
+    notes: list[int] = Field(description="Ids of the nominations this decision handles.")
+    action: Literal["add", "update", "merge", "retire", "skip"] = Field(
+        description="add a new lesson; update an existing one (target); merge others (merge_from) into "
+                    "target; retire target; skip = do not learn this.")
+    target: str = Field(default="", description="L# of the existing lesson for update / merge / retire.")
+    merge_from: list[str] = Field(default_factory=list, description="merge: L# ids folded into target.")
+    kind: LessonKind = "lesson"
+    scope: LessonScope = Field(default="case", description="case = only this investigation; global = any "
+                                                           "investigation (passes the swap-the-subject test).")
+    roles: list[str] = Field(default_factory=list, description=f"Roles that should follow it: {', '.join(MEMORY_ROLES)}.")
+    text: str = Field(default="", description="One imperative sentence for the agents (English).")
+    when: str = Field(default="", description="When it applies ('' = always).")
+    why: str = Field(default="", description="Short rationale the user can read.")
+    user_quote: str = Field(default="", description="The user's own words, verbatim, when the user asked for it.")
+    explicit: bool = Field(default=False, description="True only when the user explicitly asked for this to apply "
+                                                       "in general / from now on.")
+    reason: str = Field(default="", description="Why you decided this (shown in the activity log).")
+
+
+class CuratorTurn(BaseModel):
+    decisions: list[CuratorDecision]
+    summary: str = ""

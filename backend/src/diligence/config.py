@@ -54,6 +54,7 @@ class RoleModels(BaseModel):
     editor: str = ""
     illustrator: str = ""
     copilot: str = ""
+    curator: str = ""
 
 
 ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -70,6 +71,7 @@ class RoleReasoningEffort(BaseModel):
     editor: ReasoningEffort = ""
     illustrator: ReasoningEffort = ""
     copilot: ReasoningEffort = ""
+    curator: ReasoningEffort = ""
 
 
 class VisionSettings(BaseModel):
@@ -191,6 +193,21 @@ class WorkflowSettings(BaseModel):
     )
 
 
+class MemorySettings(BaseModel):
+    """Learning across runs: agents nominate lessons, the curator files them, prompts carry them.
+
+    Lessons scoped to one case activate at once (``auto_activate_case``); an inferred lesson for
+    every investigation always waits for the user's approval.
+    """
+
+    enabled: bool = True
+    max_per_role: int = 12              # lessons injected into one agent's prompt
+    max_notes_per_run: int = 3          # nominations one agent run may make
+    auto_activate_case: bool = True
+    curator_max_turns: int = 8
+    curator_batch: int = 8              # nominations reviewed together
+
+
 class SandboxSettings(BaseModel):
     backend: Literal["none", "unix_local", "docker"] = "none"
     docker_image: str = "diligencebrief-sandbox:latest"
@@ -251,6 +268,7 @@ class Settings(BaseSettings):
     workflow: WorkflowSettings = Field(default_factory=WorkflowSettings)
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     report: ReportSettings = Field(default_factory=ReportSettings)
+    memory: MemorySettings = Field(default_factory=MemorySettings)
     api: ApiSettings = Field(default_factory=ApiSettings)
 
     @classmethod

@@ -73,6 +73,7 @@ def case_summary(services, runs, case: dict[str, Any]) -> dict[str, Any]:
         "total_tokens": case["total_tokens"], "running": runs.active(case_id), "pausing": runs.pausing(case_id),
         "pending": pending["kind"] if pending and case["status"] in WAITING_STATUSES else None,
         "open_questions": len(store.list_items(case_id, "user_question", statuses=["open"])),
+        "memory_pending": len(services.memory.pending_for(case_id)) if services.memory is not None else 0,
         "overall_risk": latest[1].overall_risk if latest else None,
         "report_version": latest[0] if latest else None,
         "report_status": latest[3] if latest else None,

@@ -149,6 +149,11 @@ async def run_agent(
 ) -> Any:
     """Run ``agent`` and return its ``final_output``."""
     settings = ctx.services.settings
+    memory = getattr(ctx.services, "memory", None)
+    if memory is not None and isinstance(agent.instructions, str):
+        block = memory.prompt_block(ctx.role, ctx.case_id, agent_label=ctx.agent_label)
+        if block:
+            agent = agent.clone(instructions=f"{agent.instructions}\n\n{block}")
     model_name = agent.model if isinstance(agent.model, str) else str(agent.model)
     output_model: type[BaseModel] | None = None
     if settings.llm.structured_output != "json_schema" and _is_model(agent.output_type):

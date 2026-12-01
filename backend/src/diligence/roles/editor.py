@@ -24,16 +24,19 @@ from ..report.blocks import apply_edits, lint_report, parse_markdown, report_lis
 from ..report.citations import clean_citations, report_citations
 from ..schemas import AnnotationRecord, BlockEdit, FigureRecord, FinalReport, ReportEditPlan
 from .context import AgentContext
+from .memory_tools import note_lesson
 from .prompts import EDITOR, build_instructions
 from .runner import run_agent
 
 
-def build_editor_agent(settings, language: str = "English") -> Agent[AgentContext]:
+def build_editor_agent(settings, language: str = "English", *, learn: bool = False) -> Agent[AgentContext]:
+    """``learn``: give the editor ``note_lesson`` (revisions requested by the user; not render fixes)."""
     return Agent[AgentContext](
         name="revision_editor",
         instructions=build_instructions(EDITOR, language=language),
         model=settings.llm.model_for("editor"),
         model_settings=model_settings(settings, "editor"),
+        tools=[note_lesson] if learn else [],
         output_type=ReportEditPlan,
     )
 
@@ -118,9 +121,9 @@ async def run_editor(services, case_id: str, report: FinalReport, version: int, 
                      notes: list[AnnotationRecord], figures: list[FigureRecord], language: str = "English",
                      layout: list[dict] | None = None) -> ReportEditPlan:
     ctx = AgentContext.for_role(services, case_id, role="editor", stage="synthesizing")
-    agent = build_editor_agent(services.settings, language)
+    agent = build_editor_agent(services.settings, language, learn=True)
     return await run_agent(ctx, agent, editor_input(services, case_id, report, version, figures, feedback, notes,
-                                                    layout), max_turns=2)
+                                                    layout), max_turns=4)
 
 
 @dataclass

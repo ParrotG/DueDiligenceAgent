@@ -48,6 +48,7 @@ synthesizer = ""
 editor = ""
 illustrator = ""
 copilot = ""
+curator = ""        # memory curator
 
 [llm.role_reasoning_effort]
 # Per-role reasoning effort; "" = use llm.reasoning_effort. Typical trade-off: deeper thinking for
@@ -60,6 +61,7 @@ synthesizer = ""
 editor = ""
 illustrator = ""
 copilot = ""
+curator = ""
 
 [llm.extra_body]
 # Provider-specific fields merged into every request body (empty = none). Use this for
@@ -202,6 +204,17 @@ page_size = "A4"      # A4 | Letter
 # PDF pages checked by the vision model after publishing (0 = off).
 layout_review_pages = 2
 organisation = "DiligenceBrief"
+
+[memory]
+# Learning across runs. Working agents nominate lessons (note_lesson); the memory curator checks
+# them against the user's words and the existing lessons, then files them for one case or for all
+# investigations. Inferred lessons for all investigations wait for the user's approval.
+enabled = true
+max_per_role = 12         # lessons injected into one agent's prompt
+max_notes_per_run = 3     # nominations one agent run may make
+auto_activate_case = true # lessons for the current case apply at once (false = wait for approval)
+curator_max_turns = 8
+curator_batch = 8         # nominations reviewed together
 
 [api]
 # Local web UI / API server (`diligence serve`). Single user; keep it bound to localhost.

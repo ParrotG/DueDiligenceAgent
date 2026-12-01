@@ -6,6 +6,7 @@ import { RightPanel } from "./components/layout/RightPanel";
 import { Sidebar } from "./components/layout/Sidebar";
 import { TopBar } from "./components/layout/TopBar";
 import { NewCaseDialog } from "./components/NewCaseDialog";
+import { MemoryDialog } from "./components/memory/MemoryDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { connect } from "./lib/live";
 import { useUi } from "./lib/store";
@@ -36,6 +37,7 @@ export default function App() {
       </Group>
       <NewCaseDialog />
       <SettingsDialog />
+      <MemoryDialog />
     </div>
   );
 }

@@ -84,6 +84,11 @@ function CaseRow({ c, active, onSelect }: { c: CaseSummary; active: boolean; onS
             {c.open_questions} question{c.open_questions === 1 ? "" : "s"}
           </Badge>
         )}
+        {c.memory_pending > 0 && (
+          <Badge className="bg-[#efe7fb] px-1 py-0 text-[10px] text-[#6b3fb3]" title="Learned lessons waiting for your approval">
+            {c.memory_pending} to approve
+          </Badge>
+        )}
         {risk && <Badge className={cn("px-1 py-0 text-[10px]", risk.cls)}>{risk.label}</Badge>}
         <span className="ml-auto tabular-nums">{fmtDate(c.updated_at)}</span>
       </div>

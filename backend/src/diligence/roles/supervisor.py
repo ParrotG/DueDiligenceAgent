@@ -14,6 +14,7 @@ from ..llm import model_settings
 from ..schemas import SupervisorTurn
 from .board import SUPERVISOR_BOARD_TOOLS, board_digest
 from .context import AgentContext
+from .memory_tools import note_lesson
 from .prompts import SUPERVISOR, build_instructions
 from .runner import run_agent
 from .tools import READ_TOOLS
@@ -25,7 +26,7 @@ def build_supervisor_agent(settings) -> Agent[AgentContext]:
         instructions=build_instructions(SUPERVISOR),
         model=settings.llm.model_for("supervisor"),
         model_settings=model_settings(settings, "supervisor"),
-        tools=list(SUPERVISOR_BOARD_TOOLS) + list(READ_TOOLS),
+        tools=list(SUPERVISOR_BOARD_TOOLS) + list(READ_TOOLS) + [note_lesson],
         output_type=SupervisorTurn,
     )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Literal
@@ -482,8 +483,26 @@ async def case_file(case_id: str, path: str, request: Request, download: bool = 
     if target.parts[len(root.parts)] not in ("reports", "figures", "assets"):
         raise HTTPException(404, "file not found")
     headers = {"Cache-Control": "no-cache"}
-    return FileResponse(target, filename=target.name if download else None, headers=headers,
+    name = report_download_name(svc, case_id, target.name)
+    return FileResponse(target, filename=name if (download or name != target.name) else None, headers=headers,
                         content_disposition_type="attachment" if download else "inline")
+
+
+_REPORT_FILE = re.compile(r"report_v(\d+)\.(pdf|html|md)")
+
+
+def report_download_name(svc, case_id: str, filename: str) -> str:
+    """``<subject>_report.<ext>`` for report documents (stored as ``report_v<N>.<ext>``)."""
+    m = _REPORT_FILE.fullmatch(filename)
+    if not m:
+        return filename
+    row = svc.store.get_report(case_id, int(m.group(1)))
+    scope = svc.store.latest_scope(case_id)
+    case = svc.store.get_case(case_id) or {}
+    report_subject = re.split(r"[,;]", row[1].subject)[0] if row else ""
+    subject = (scope[1].subject_name if scope else "") or report_subject or case.get("title", "")
+    safe = re.sub(r'[\\/:*?"<>|\s]+', "_", subject.strip()).strip("._")[:80] or "subject"
+    return f"{safe}_report.{m.group(2)}"
 
 
 # ============================================================================ system

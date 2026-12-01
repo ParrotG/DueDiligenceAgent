@@ -13,7 +13,7 @@
 | Perceive（提示/上下文工程、降幻觉） | 共享原则提示词 `roles/prompts.py`；clarify 阶段确定身份、别名与关联方作为后续上下文；supervisor 以无状态回合读取看板摘要（上下文不随时间膨胀）；研究代理先把原文筛成带评估的摘录再交给其他代理；引文机器校验 |
 | Reason（意图分类/路由、任务分解） | clarify 代理与用户对话、提出可回答的问题；supervisor 的溯因推理（异常信号 → 解释 → 按决策影响排序 → 正反证据检验）；reviewer 检查推理、提出替代解释和遗漏 |
 | Action（工具调用） | DDGS 搜索、HTTPX+Trafilatura（含超链接）/docling/Playwright 抓取、链接跟进、PDF 按页阅读与视觉看页、FTS5 文档库检索、参考文献记录、看板工具、独立 Docker 沙箱、Matplotlib/Graphviz 制图、证据截图、Wikimedia 图片、HTML 模板 + WeasyPrint 出版 |
-| Learn | （待开发）学习门控代理：从用户反馈/工作过程提炼 skill/preference，经人工审核后注入提示词 |
+| Learn | 记忆（`memory.py`）：工作代理自行提名经验/偏好（`note_lesson`），memory curator 结合已有记忆和用户原话决定增删改与范围（本案 / 全部调查），确定性门控 + 用户审批，按角色注入提示词（见 4.2） |
 | 人机协作 | 阻塞检查点只有两个：开始前确认调查范围（对话式），最后审阅报告；reviewer 可非阻塞地提问（显示在右栏），并给用户写进度说明 |
 | 负责任 AI | 引文校验、事实/指控/推断区分、来源评估（来源、独立性、一致性、时效）、来源分级、免责声明、网页内容视为不可信数据、沙箱隔离、实时 token 记录；图表数值须在所引参考文献中出现、防误导制图规则、图片许可证白名单与署名、默认排除人物图像、替代文本、AI 生成声明 |
 | Bonus | Agentic RAG（案件文档库 + 参考文献库）、可观测性（events/llm_runs/spans）、离线可复现测试、多模态视觉（图表审阅、PDF 看页、版面检查）、HTML/PDF 报告 |
@@ -70,6 +70,7 @@ new → clarifying → await_scope_confirmation ─confirm→ investigating（su
 - `pause_check`：在阶段边界和每个 supervisor 回合之后调用，返回 True 时暂停（网页的“暂停”按钮）；正在运行的研究任务先跑完。
 - `requeue_tasks(case_id)`：把 failed / partial 的研究任务重新置为 pending，案件回到 investigating，supervisor 在新回合收到
   说明（网页“Retry failed tasks”）。已有报告时，之后会重写报告。
+- 记忆（见 4.2）不是状态机的一个阶段：提名随时发生，curator 在后台处理，不阻塞工作流。
 
 ### 3.1 调查循环（`workflow/investigation.py`）
 
@@ -120,7 +121,11 @@ reviewer 提出的非阻塞问题（U#）不是检查点：显示在网页右栏
 | `reviewer.py` | reviewer | 看板摘要 + 已处理的意见 + 近期研究结果 → `ReviewerTurn`（进度说明、意见、已解决的 V#、ready） | 研究工具 + `ask_user` |
 | `synthesizer.py` | report_writer | 主体与目的、问题与答案、论断、未解决的审查意见、参考文献摘要(+修订指令和上一版) → `FinalReport`（先写 `storyline`） | search_references、read_reference、read_source、find_in_source、read_pdf_pages、`make_figures`（illustrator 子代理） |
 | `illustrator.py` | illustrator | 图表请求 + 章节标题 + 被引参考文献摘录 → `FigureSelection` | `roles/report_tools.py`：make_chart、inspect_figure、capture_screenshot、find/add_reference_image（启用沙箱时另有 register_sandbox_figure） |
-| `editor.py` | revision_editor | 按渲染结果标注的报告块清单 + 渲染检查 + PDF 版式检查 + 批注 + 审阅意见 + 参考文献 → `ReportEditPlan`（route = edit / rewrite）；`fix_rendering` 修复渲染问题 | 无（每轮单次调用） |
+| `editor.py` | revision_editor | 按渲染结果标注的报告块清单 + 渲染检查 + PDF 版式检查 + 批注 + 审阅意见 + 参考文献 → `ReportEditPlan`（route = edit / rewrite）；`fix_rendering` 修复渲染问题 | 用户修订时有 `note_lesson`；渲染修复轮无工具 |
+| `curator.py` | memory_curator | 一批提名 + 相关的已有记忆 → `CuratorTurn`（每条提名对应 add / update / merge / retire / skip 及范围、角色） | search_lessons、get_user_feedback、recent_events（只读） |
+
+除 curator 外，clarify、supervisor、researcher、reviewer、report_writer、illustrator 都带 `note_lesson`（`roles/memory_tools.py`）；
+案件助手对应的工具是 `remember`。
 
 提示词集中在 `roles/prompts.py`：`PRINCIPLES`（所有角色共享：事实来自本案参考文献并以 [n] 引用；允许超出单一来源的结论，
 但依据和推理要可见）+ 角色流程；`build_instructions()` 负责拼接日期等动态上下文。
@@ -147,6 +152,30 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 
 来源分级（`web/source_tier.py`）：official > major_media > reference > other，是透明的启发式规则，可按需扩充域名表。
 
+### 4.2 记忆（`memory.py`、`roles/curator.py`、`storage/lessons.py`）
+
+没有固定的学习节点，由工作代理自己判断什么值得学习：
+
+1. **提名**：代理在工作中发现用户说出或表现出的偏好、明显有效/无效的方法、来源/网站的特点（如拒绝访问）、反复出现的错误时，
+   调用 `note_lesson(kind, text, why, roles, applies_to, user_quote)`（每次运行最多 `memory.max_notes_per_run` 条；
+   `PRINCIPLES` 第 7 条和 editor/撰写提示词有说明）。案件助手用 `remember`，并把用户本轮消息存入提名供核对。
+   提名写入 `lesson_notes`（pending）并唤醒后台 curator。
+2. **整理**：`Memory._drain` 按案件分批（`memory.curator_batch`）运行 curator。它读提名和相关角色的已有记忆，可检索全部记忆、
+   读取本案用户写过的全部内容和事件，对每条提名给出决定：add / update / merge / retire / skip，以及 `scope`
+   （case / global，标准是“换一个调查对象是否仍然成立”）、角色、一句祈使句、适用条件、理由、用户原话和 `explicit`。
+   失败的批次记为 failed，不阻塞队列；进程重启后 `kick()` 继续处理 pending；`Services.aclose` 会等待队列处理完（最多 120 秒）。
+3. **门控**（`Memory.apply`，确定性）：
+   - `user_quote` 必须在本案用户写过的内容中逐字出现（忽略大小写和空白），否则按推断处理（origin = inferred）；
+   - global 记录不得提到调查对象（名称、首个专名、别名、关联方），否则留在本案；
+   - 推断出的全局记录先在本案生效，同时带 `proposal = promote`；对全局记录的推断性修改/退役也只生成 proposal，
+     由用户批准后才生效；只有经核实且 `explicit` 的用户要求才直接改动全局记忆；
+   - 本案记录直接生效（`memory.auto_activate_case = false` 时先为 proposed）。
+4. **使用**：`run_agent`（以及案件助手）在指令末尾追加 `## Lessons and preferences`：该角色的 active 记录，本案在前、全局在后，
+   用户来源优先，最多 `memory.max_per_role` 条；记录使用次数，并写 `memory` 事件（“X follows N lesson(s): L1, …”）。
+5. **用户可见、可控**：顶栏的 Memory 对话框（筛选范围/角色/状态、批准或拒绝提议、编辑、在本案与全部调查之间切换、退役/恢复、删除、
+   新增、导出/导入 JSON、证据与变更历史、本案的提名及 curator 的处理结果）；右栏“Learned in this case”卡片列出等待批准的条目；
+   左栏案件行显示待批准数量。删除案件时一并删除本案记录和提名，全局记录保留。
+
 ## 5. 运行包装 `run_agent`
 
 - Token 只记录：`ToolEventHooks.on_llm_end` 在每次模型响应后把用量累加到 `cases.total_tokens`；
@@ -168,7 +197,7 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 
 ## 6. 存储
 
-`storage/db.py` 中有完整 schema（版本 4；与旧版不兼容，旧数据需删除）。主要表：
+`storage/db.py` 中有完整 schema（版本 5；新增表自动创建，原先预留的空表 `learnings` 被删除）。主要表：
 
 | 表 | 说明 |
 |---|---|
@@ -183,10 +212,10 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 | `annotations` | 审阅批注（N#） |
 | `chat_threads` | 案件助手的对话历史 |
 | `events` / `llm_runs` / `spans` | 可观测性：工作流事件、token 用量、SDK trace span |
-| `learnings` | 学习门控预留 |
+| `lessons` / `lesson_notes` / `lesson_history` | 记忆（L#，`case_id` 为空表示全局，JSON 为 `LessonRecord`）、代理的提名及 curator 处理结果、变更记录（curator / user） |
 
 文件布局：`data/cases/<case_id>/library/S#.txt|json|links.json|pdf`、`library/pages/S#-pN.png`（看过的 PDF 页）、
-`reports/report_vN.md|html|pdf`、`figures/vN/G#.png`、`assets/A#.*`、`workspaces/<task>/`；`data/cache/fetch/` 是抓取缓存（PDF 原件一并缓存）。
+`reports/report_vN.md|html|pdf`（网页下载时命名为 `<调查对象>_report.<ext>`，见 `routes.report_download_name`）、`figures/vN/G#.png`、`assets/A#.*`、`workspaces/<task>/`；`data/cache/fetch/` 是抓取缓存（PDF 原件一并缓存）。
 文档库全文按 `data/cases/<id>/library/S#.txt` 解析（不依赖记录中的绝对路径），因此容器内与宿主机创建的案件可以互相读取。
 
 ## 7. Web 工具层（`web/`）与研究工具
@@ -387,6 +416,7 @@ PDF 版面检查（`report.layout_review_pages`）。
 | `api/copilot.py` | `POST /api/agui/copilot`：案件助手（见 10.3） |
 | `api/routes.py` | REST：案件增删改查与运行控制、事件、scope、看板（board）、回答代理的问题（`POST user_questions/{U#}`）、tasks、存档来源与原文、参考文献（列表/单条，含 APA）、报告版本/块文本/重新发布/版本对比、批注、对话历史、案件文件、系统检查 |
 | `api/settings_api.py` | 运行时设置（见 10.5） |
+| `api/memory_api.py` | 记忆：列表（全部或某案件可见的）、待批准、提名、单条（含历史）、新增、编辑、批准/拒绝、删除、导出/导入 |
 | `api/state.py` | 案件状态快照（阶段进度、计数、任务、当前检查点）；检查点 → AG-UI `Interrupt`（带 `response_schema`） |
 
 ### 10.2 工作流的 AG-UI 映射
@@ -447,7 +477,7 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 
 - 优先级：初始化参数 > 环境变量 > `.env.local` > `data/settings.override.toml`（网页写入）> `config.toml` > 代码默认值。
 - 只有白名单内的非敏感字段可以在网页上修改（`settings_api.FIELDS`）：模型与思考强度（含各角色）、视觉、检查点开关、
-  并行研究数、supervisor 回合上限、审查频率、轻量修订开关、渲染修复轮数、各角色回合数、检索与 PDF 引擎、报告、沙箱、助手回合数。
+  并行研究数、supervisor 回合上限、审查频率、轻量修订开关、渲染修复轮数、各角色回合数、检索与 PDF 引擎、报告、沙箱、记忆、助手回合数。
   API key 在网页上不可读也不可写，只显示“已配置/缺失”。
 - 保存前先校验（构造 `Settings()`，失败时回滚文件）；保存后调用 `Services.reconfigure` 立即生效。有案件正在运行时拒绝修改（409）。
 
@@ -460,6 +490,7 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 | `components/layout/*` | 顶栏（状态、实时 token 用量、暂停/取消/继续）、左栏（案件与报告下载）、主栏标签、右栏 |
 | `components/interrupts/CheckpointCard.tsx` | 两种检查点：调查范围（与 clarify 代理的对话、主体概况、问题勾选/编辑/新增、目的）、报告审阅的各个动作（含渲染检查剩余问题） |
 | `components/interrupts/AgentQuestionsCard.tsx` | 代理提给用户的非阻塞问题（右栏，检查点下方）：回答或保留默认假设 |
+| `components/memory/*` | Memory 对话框（`MemoryDialog`）、单条记忆及其操作（`LessonItem`）、右栏待批准卡片（`MemoryCard`） |
 | `components/CiteText.tsx` | 把文字中的 `[n]` 渲染成可点击的引用（打开参考文献抽屉） |
 | `components/CopilotPanel.tsx` | 助手对话、工具调用展开、审批卡片 |
 | `views/*` | 概览（问题/论断/参考文献统计、token 用量、进度说明）、过程（agent 卡片 / 事件日志）、看板（问题与答案、论断、审查意见、研究任务）、参考文献（+ 抽屉：APA、摘录、评估、原文高亮）、图表、报告审阅、版本对比 |
@@ -471,7 +502,7 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 
 常用参数：
 
-- `[llm]`：`base_url`、`model`、`api`（`chat_completions` 兼容任意 OpenAI 兼容端点；`responses` 仅限官方）、`temperature`（推理模型请留空）、`max_retries`（HTTP 客户端重试）、`retry_attempts`（SDK 模型重试）、`resume_attempts`（断线续跑次数）、`[llm.role_models]`（clarify、supervisor、researcher、reviewer、synthesizer、editor、illustrator、copilot；建议给 supervisor 和 reviewer 用推理能力更强的模型）。
+- `[llm]`：`base_url`、`model`、`api`（`chat_completions` 兼容任意 OpenAI 兼容端点；`responses` 仅限官方）、`temperature`（推理模型请留空）、`max_retries`（HTTP 客户端重试）、`retry_attempts`（SDK 模型重试）、`resume_attempts`（断线续跑次数）、`[llm.role_models]`（clarify、supervisor、researcher、reviewer、synthesizer、editor、illustrator、copilot、curator；建议给 supervisor 和 reviewer 用推理能力更强的模型）。
   - `structured_output`：`json_schema` 使用原生 `response_format=json_schema`；`json_object` / `prompt` 把 JSON Schema 写进提示词，由 `run_agent` 本地解析和校验，失败时把错误发回模型重写，最多 2 次（DeepSeek 等不支持 json_schema 的服务用这两种）。
   - `reasoning_effort` 与 `[llm.role_reasoning_effort]`：思考强度，取值 none/minimal/low/medium/high/xhigh/max，`""` 表示不发送该参数（使用服务端默认）。Chat Completions 下作为 `reasoning_effort` 发送，Responses 下作为 `reasoning.effort` 发送。角色级设置优先于全局设置。实现在 `llm.model_settings(settings, role)`。
   - `[llm.extra_body]`：厂商特有字段，原样合并进请求体，例如思考开关。
@@ -481,6 +512,7 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
   `search_budget`/`fetch_budget`（按角色设置单次运行的工具预算）、`report_language`。
 - `[fetch]`：`pdf_engine`（docling / pypdf）、`max_pdf_bytes`、`max_pdf_pages`、`max_pdf_chars`、`max_links`，其余见文件内注释。
 - `[llm.vision]`：见 9.4；`[report]`：输出格式（md/html/pdf）、纸张大小、是否运行 illustrator、图表/证据图/参考图/沙箱自由制图数量上限、许可证白名单、版面检查页数。
+- `[memory]`：`enabled`、`max_per_role`（注入每个代理的条数上限）、`max_notes_per_run`、`auto_activate_case`、`curator_max_turns`、`curator_batch`；curator 的模型和思考强度在 `[llm.role_models]` / `[llm.role_reasoning_effort]` 的 `curator`。
 - `[api]`：Web 服务的 host/port、助手最大回合数、前端构建目录。
   开发调试可用 `diligence illustrate <case_id> [--feedback "..."]` 对最新报告版本重新配图并重新发布。
 - `llm.api = "litellm"`：所有 agent 经 LiteLLM 调用供应商原生 API（`llm.model_provider_for` 返回 `LitellmKeyProvider`）。
@@ -510,6 +542,9 @@ cd backend && uv run pytest -q
   PDF 版面文字（手写的两页 PDF：表格行保持在同一行）、PDF 按页读取与页码、来源分级、HTTP 抓取（respx）与安全拦截。
 - `test_report.py`：图表渲染与校验、指标图数值必须出现在参考文献中、图标、许可证策略、视觉三种模式、带图表的全流程 + HTML 结构
   （`#ref-N` 锚点、附录、替代文本、data-block）、illustrator 失败回退、`figures` 审阅动作、PDF 导出、摘录卡回退。
+- `test_memory.py`：门控规则（推断的全局记录变为本案 + 提议、经核实的明确要求直接全局、伪造引文、提到调查对象的留在本案、skip）、
+  对全局记录的修改需批准、退役、批准/拒绝、跨案件可见性、删除案件；按角色注入与上限、使用记录；editor 提名 → curator → 全局记录，
+  重复提名更新而不是新增；记忆 API；报告下载文件名。
 - `test_api.py`：经 AG-UI 端点完成检查点流程（中途附着、reply、resume、拒绝错误的 interrupt id、实时 token 的 STATE_DELTA）、
   scope / board / references / tasks / sources 视图、回答代理的问题、文件访问限制、批注 → 修订 → 版本对比；助手的只读回答与需要审批的动作；
   运行控制、设置白名单与校验、删除案件。
@@ -524,10 +559,10 @@ cd backend && uv run pytest -q
 | 优先级 | 模块 | 要点 |
 |---|---|---|
 | P0 | 真实模型联调 | 按真实案件中 supervisor / reviewer 的行为调提示词、回合与预算；评估给 supervisor/reviewer 换更强模型的收益 |
-| P1 | 学习门控（Learning Gate） | 监听 `events`/`interrupts`（用户修订、拒绝、反复纠正、成功检索路径）→ 先用规则触发，再由 LLM 起草 `learnings` 提案 → 用户同意/拒绝/修改 → 按 scope 注入 `build_instructions(extra=…)` |
+| P1 | 记忆效果评估 | 用真实案件观察提名质量和 curator 的决定；长期未使用的记录提议退役；同一经验在多个案件出现时提议晋升 |
 | P1 | 方法手册（playbook） | 问题设计、按维度/法域的来源手册、溯因与竞争性假设分析、报告写作，按角色加载或由 `load_playbook` 工具按需读取 |
 | P1 | 评测 | 黄金实体集（有已知风险事件的公司与"干净"的公司），指标包括实体识别、已知风险召回、引文精确率、结论是否被证据支持、token 用量与耗时 |
-| P2 | 前端增强 | 学习收件箱、trace 浏览、暗色主题 |
+| P2 | 前端增强 | trace 浏览、暗色主题 |
 | P2 | 护栏增强 / MCP | 注入检测、PII 脱敏；把结构化公开数据源（GLEIF、SEC EDGAR、Wikidata）封装成 MCP server |
 
 ## 14. 已知限制

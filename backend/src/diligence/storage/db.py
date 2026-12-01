@@ -10,7 +10,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -218,20 +218,39 @@ CREATE TABLE IF NOT EXISTS spans (
 );
 CREATE INDEX IF NOT EXISTS ix_spans_trace ON spans(trace_id);
 
--- Learned skills / preferences (human-gated, used by the learning agent).
-CREATE TABLE IF NOT EXISTS learnings (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind           TEXT NOT NULL,              -- skill | preference
-    scope          TEXT NOT NULL,              -- agent role or 'global'
-    title          TEXT NOT NULL,
-    content        TEXT NOT NULL,
-    rationale      TEXT NOT NULL DEFAULT '',
-    status         TEXT NOT NULL,              -- proposed | approved | rejected
-    source_case_id TEXT,
-    uses           INTEGER NOT NULL DEFAULT 0,
-    created_at     TEXT NOT NULL,
-    decided_at     TEXT
+-- Memory: learned lessons / preferences (L#). case_id is set for scope 'case', NULL for 'global'.
+DROP TABLE IF EXISTS learnings;
+CREATE TABLE IF NOT EXISTS lessons (
+    id          TEXT PRIMARY KEY,
+    case_id     TEXT,
+    scope       TEXT NOT NULL,                 -- case | global
+    status      TEXT NOT NULL,                 -- proposed | active | rejected | retired
+    data        TEXT NOT NULL,                 -- JSON LessonRecord
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS ix_lessons_case ON lessons(case_id);
+
+-- Nominations from working agents, processed by the memory curator.
+CREATE TABLE IF NOT EXISTS lesson_notes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id     TEXT NOT NULL,
+    status      TEXT NOT NULL,                 -- pending | done | failed
+    data        TEXT NOT NULL,                 -- JSON LessonNote
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_lesson_notes_status ON lesson_notes(status);
+
+-- Change log of lessons (who changed what).
+CREATE TABLE IF NOT EXISTS lesson_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    lesson_id   TEXT NOT NULL,
+    ts          TEXT NOT NULL,
+    actor       TEXT NOT NULL,                 -- curator | user | system
+    action      TEXT NOT NULL,
+    data        TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_lesson_history ON lesson_history(lesson_id, id);
 """
 
 

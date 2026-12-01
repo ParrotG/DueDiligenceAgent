@@ -17,6 +17,7 @@ export interface CaseSummary {
   pausing: boolean;
   pending: InterruptKind | null;
   open_questions: number;          // non-blocking questions of the agents to the user
+  memory_pending: number;          // learned lessons of this case waiting for the user's approval
   overall_risk: OverallRisk | null;
   report_version: number | null;
   report_status: string | null;
@@ -309,4 +310,58 @@ export interface Usage {
   by_agent: { agent: string; runs: number; requests: number; input_tokens: number; output_tokens: number;
               total_tokens: number; duration_ms: number; failures: number }[];
   by_model: { agent: string; model: string }[];
+}
+
+// ------------------------------------------------------------------ memory
+export const MEMORY_ROLES = ["clarify", "supervisor", "researcher", "reviewer", "synthesizer", "editor", "illustrator",
+                             "copilot"] as const;
+export type MemoryRole = (typeof MEMORY_ROLES)[number];
+
+export interface LessonEvidence { case_id: string; by: string; note: string; quote: string; at: string }
+
+export interface LessonProposal {
+  action: "promote" | "update" | "retire";
+  text: string;
+  when: string;
+  roles: string[];
+  kind: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface Lesson {
+  id: string;
+  kind: "preference" | "lesson";
+  scope: "case" | "global";
+  case_id: string | null;
+  roles: string[];
+  text: string;
+  when: string;
+  why: string;
+  origin: "user" | "inferred";
+  status: "proposed" | "active" | "rejected" | "retired";
+  evidence: LessonEvidence[];
+  proposal: LessonProposal | null;
+  uses: number;
+  last_used: string;
+  created_at: string;
+  updated_at: string;
+  cases: string[];
+  history?: { ts: string; actor: string; action: string; data: unknown }[];
+}
+
+export interface LessonNote {
+  id: number;
+  case_id: string;
+  by: string;
+  kind: "preference" | "lesson";
+  text: string;
+  why: string;
+  roles: string[];
+  applies_to: "this_case" | "any_case";
+  user_quote: string;
+  status: "pending" | "done" | "failed";
+  outcome: string;
+  lesson_id: string;
+  created_at: string;
 }

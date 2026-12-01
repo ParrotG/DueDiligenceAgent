@@ -39,6 +39,11 @@ Publisher ── Markdown + HTML (web review) + PDF (WeasyPrint), optional visua
    ▼
 Editor ── local changes applied block by block (figures kept, straight to Publisher);
           report-wide changes go back to the report writer
+
+Memory (alongside every stage)
+  any agent ── note_lesson ──► Memory curator ── add / update / merge / retire, case or global
+                                     │            (inferred global changes wait for [HUMAN] approval)
+  every agent run ◄── "Lessons and preferences" for its role (this case first, then global)
 ```
 
 Key design points:
@@ -73,6 +78,14 @@ Key design points:
 * **Report checked as rendered**: the report Markdown subset (paragraphs, lists, sub-headings,
   tables) is rendered to HTML/PDF; a render check flags text that would show as raw Markdown or a
   broken table, and the editor fixes it on the rendered block listing (plus the PDF layout review).
+* **Memory: agents learn, you stay in control**: agents nominate what is worth learning while they
+  work (`note_lesson`; the case assistant's `remember`): a preference you stated or revealed in a
+  revision, a method that worked or failed, a site that blocks access. A memory curator checks each
+  nomination against the existing lessons and your own words, then adds, updates, merges or
+  retires lessons, scoped to *this case* or to *all investigations* (the swap-the-subject test). A
+  deterministic gate verifies quotes of your words, keeps lessons that name the subject with its
+  case, and lets inferred lessons for all investigations apply only after you approve them. Each
+  role's prompt carries the lessons for that role; the activity log shows which were used.
 * **Shared document library per case**: every fetched page is archived once
   (`data/cases/<id>/library`) and indexed with SQLite FTS5 so all agents can search and re-read it.
 * **Execution sandbox per research task**: research agents get shell (`exec_command`), `run_python`,
@@ -105,7 +118,7 @@ Key design points:
 |---|---|
 | Agents | OpenAI Agents SDK (`openai-agents`), Chat Completions or Responses API |
 | Web | DDGS metasearch, HTTPX + Trafilatura extraction (+ hyperlinks), docling-slim native PDF pipeline (pypdf fallback), Playwright fallback for JS pages |
-| Storage | SQLite `cases.db`: cases, scope, board, tasks, sources (FTS5), references, reports, events, usage, spans |
+| Storage | SQLite `cases.db`: cases, scope, board, tasks, sources (FTS5), references, reports, events, usage, spans, memory (lessons, nominations, history) |
 | Sandbox | Agents SDK sandbox: hardened `DockerSandboxClient` (default) or `unix_local` |
 | Reports | Jinja2 HTML + WeasyPrint (PDF), Matplotlib, Graphviz, pypdfium2 (page previews), Lucide icons |
 | API | FastAPI: REST + AG-UI (SSE) endpoints, background runs decoupled from connections |
@@ -113,8 +126,6 @@ Key design points:
 | Vision | OpenAI-compatible `image_url` requests or LiteLLM (provider-native, e.g. Gemini) |
 | Packaging | Docker Compose (backend image with Playwright Chromium + built web UI, sandbox image) |
 | Tooling | `uv` (Python 3.12), `pytest`, `pnpm` (Node 24) |
-
-Planned: learning gate.
 
 ## Setup
 
@@ -215,9 +226,15 @@ uv run diligence serve                     # http://localhost:8765 (single user,
   *Compare* (block-level diff between versions).
 * **Right**: everything that needs your decision: the open checkpoint (the clarify dialogue with
   question selection, report review: accept, revise from annotations, redo figures, more research),
-  the agents' non-blocking questions (answer or keep their assumption), and the case assistant, which answers from the case data and can act (answer a checkpoint or an
-  agent's question, pause / resume) after your approval.
-* **Top bar**: run status, live token usage, pause / cancel / resume; settings and system check.
+  the agents' non-blocking questions (answer or keep their assumption), lessons learned in this
+  case that wait for your approval, and the case assistant, which answers from the case data and
+  can act (answer a checkpoint or an agent's question, pause / resume, pass something to remember)
+  after your approval.
+* **Top bar**: run status, live token usage, pause / cancel / resume; memory, settings and system check.
+* **Memory** (brain icon): every lesson with its scope, roles, origin (from you / learned), the
+  evidence and change history, and how often it was used; approve or reject proposals, edit, move
+  between *this case* and *all investigations*, retire, delete, add your own, export / import JSON.
+  *Noted in this case* lists the agents' nominations and what the curator did with each.
 
 Runs continue in the background when the browser is closed; reopening the case catches up.
 
@@ -247,8 +264,8 @@ uv run diligence sandbox-test [--llm]      # check sandbox isolation and tools
 uv run diligence illustrate <case_id>      # redo figures of the latest report version and re-publish
 ```
 
-Reports are written to `data/cases/<case_id>/reports/report_v<N>.{md,html,pdf}`; figures to
-`data/cases/<case_id>/figures/v<N>/`.
+Reports are written to `data/cases/<case_id>/reports/report_v<N>.{md,html,pdf}` (downloaded from
+the web UI as `<subject>_report.<ext>`); figures to `data/cases/<case_id>/figures/v<N>/`.
 
 ## Tests
 
@@ -260,7 +277,7 @@ uv run pytest -q
 The test suite runs fully offline: a role-aware fake LLM and fake web layer drive the complete
 multi-agent workflow (clarify dialogue → supervisor rounds with parallel research → reviewer gate →
 report writer with the illustrator sub-agent → editor revisions), including the checkpoints, the
-render check and editor fixes, the web API (AG-UI streams, board, references, annotations, assistant approvals),
+render check and editor fixes, the memory (nomination → curator → gate → prompts, approvals), the web API (AG-UI streams, board, references, annotations, assistant approvals),
 the CLI, PDF page tools, link ranking and failure handling.
 
 `frontend/scripts/agui-check.mjs` drives a running server with the official `@ag-ui/client`
@@ -287,8 +304,9 @@ backend/
     web/                 search (DDGS), fetch (HTTPX/Trafilatura/Playwright, links), PDF text
                          (docling native pipeline) and page rendering, source tiers
     roles/               agents: clarify, supervisor, research, reviewer, synthesizer (writer),
-                         illustrator, editor; board and research tools, prompts, runner
+                         illustrator, editor, memory curator; board and research tools, prompts, runner
     workflow/            orchestrator state machine (HITL interrupts), investigation loop
+    memory.py            memory: nominations, curator queue, gate, prompt injection, user actions
   tests/                 offline tests (fake LLM + fake web)
 frontend/                web UI (React + Vite + Tailwind; AG-UI client)
 sandbox/Dockerfile       agent sandbox image (python, data tools, matplotlib, graphviz; non-root)

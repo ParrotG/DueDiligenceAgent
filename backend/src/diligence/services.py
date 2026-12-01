@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any
 
 from .config import Settings, get_settings
 from .live import LiveHub
+from .memory import Memory
 from .llm import configure_llm, model_provider_for
 from .observability import EventBus, SqliteTraceProcessor
 from .sandbox import SandboxProvider
@@ -38,6 +40,8 @@ class Services:
     vision: Any = field(default=None)
     # Live AG-UI event hub for web clients (workflow + agent streams).
     live: LiveHub = field(default_factory=LiveHub)
+    # Learned lessons / preferences and the curator queue (diligence.memory.Memory).
+    memory: Any = field(default=None)
 
     @property
     def sessions_db(self) -> Path:
@@ -58,6 +62,7 @@ class Services:
             events=EventBus(store),
             sandbox=SandboxProvider(settings.sandbox),
         )
+        services.memory = Memory(services)
         services.events.subscribe(services.live.on_case_event)
         store.on_tokens = services.live.publish_tokens
         if with_llm:
@@ -85,6 +90,11 @@ class Services:
         await old_fetcher.aclose()
 
     async def aclose(self) -> None:
+        if self.memory is not None:  # let the curator file what the agents just noted
+            try:
+                await asyncio.wait_for(self.memory.wait_idle(), timeout=120)
+            except (asyncio.TimeoutError, Exception) as exc:  # noqa: BLE001
+                log.warning("memory curator did not finish: %s", exc)
         await self.fetcher.aclose()
         self.db.close()
 

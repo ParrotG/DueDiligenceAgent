@@ -62,6 +62,9 @@ What you can do
   require the reviewer's approval in the panel; state clearly what you are about to submit.
 * Report revisions work best as annotations (one per issue, anchored to the block); then
   submit "revise" with the annotation ids.
+* Memory: when the reviewer asks the agents to remember something, or states a preference that
+  should hold beyond this request ("always ...", "from now on ...", "in every report ..."), pass it
+  on with remember (the memory curator files it; the reviewer can see and edit it under Memory).
 
 Style: concise, factual, plain English, no speculation. The reviewer stays in charge: never
 answer a checkpoint the reviewer did not ask you to answer.
@@ -73,6 +76,8 @@ class CopilotContext:
     services: Any
     runs: Any
     case_id: str
+    user_text: str = ""            # the reviewer's latest message (verifies quotes passed to the memory)
+    notes: int = 0
 
 
 def _ctx(w: RunContextWrapper[CopilotContext]) -> CopilotContext:
@@ -338,9 +343,38 @@ async def control_run(w: RunContextWrapper[CopilotContext], command: Literal["re
     return "Resumed."
 
 
+@function_tool
+def remember(w: RunContextWrapper[CopilotContext], text: str, why: str, roles: list[str],
+             applies_to: Literal["this_case", "any_case"], user_quote: str,
+             kind: Literal["preference", "lesson"] = "preference") -> str:
+    """Pass something the reviewer wants the agents to remember to the memory curator.
+
+    Args:
+        text: One imperative sentence for the agents.
+        why: Context in one sentence.
+        roles: Roles that should follow it: clarify, supervisor, researcher, reviewer, synthesizer, editor,
+            illustrator, copilot.
+        applies_to: this_case = only this investigation; any_case = every investigation.
+        user_quote: The reviewer's own words, verbatim.
+        kind: preference (default) | lesson.
+    """
+    from ..schemas import LessonNote
+
+    c = _ctx(w)
+    memory = getattr(c.services, "memory", None)
+    if memory is None or not c.services.settings.memory.enabled:
+        return "Memory is turned off in the settings."
+    if c.notes >= c.services.settings.memory.max_notes_per_run:
+        return "Enough noted for this message."
+    c.notes += 1
+    note = memory.nominate(LessonNote(case_id=c.case_id, by="copilot", kind=kind, text=text, why=why, roles=roles,
+                                      applies_to=applies_to, user_quote=user_quote, user_context=c.user_text[:2000]))
+    return f"Passed to the memory curator (nomination {note.id}); it will appear under Memory."
+
+
 READ_TOOLS = [get_case_status, get_board, search_references, get_reference, search_sources, get_report_outline,
               get_report_block, list_annotations]
-ACTION_TOOLS = [add_annotation, respond_to_checkpoint, answer_agent_question, control_run]
+ACTION_TOOLS = [add_annotation, respond_to_checkpoint, answer_agent_question, control_run, remember]
 
 
 def section_label(store, case_id: str, version: int, block: str) -> str:
@@ -361,6 +395,11 @@ def build_copilot_agent(services, case: dict[str, Any], context_lines: str = "")
     instructions = COPILOT.format(case_id=case["id"], title=case["title"])
     if context_lines:
         instructions += "\n\nContext from the application (what the reviewer is looking at):\n" + context_lines
+    memory = getattr(services, "memory", None)
+    if memory is not None:
+        block = memory.prompt_block("copilot", case["id"], agent_label="copilot")
+        if block:
+            instructions += "\n\n" + block
     return Agent[CopilotContext](
         name="case_assistant",
         instructions=instructions,
@@ -394,7 +433,10 @@ async def copilot_events(app_state, run_input: RunAgentInput):
         yield RunStartedEvent(thread_id=case_id, run_id=run_input.run_id)
         yield RunErrorEvent(message=f"unknown case {case_id}", code="not_found")
         return
-    ctx = CopilotContext(services=services, runs=runs, case_id=case_id)
+    user_msgs = [m for m in run_input.messages or [] if getattr(m, "role", "") == "user"]
+    last = user_msgs[-1].content if user_msgs else ""
+    ctx = CopilotContext(services=services, runs=runs, case_id=case_id,
+                         user_text=last if isinstance(last, str) else json.dumps(last, default=str))
     context_lines = _TRANSLATOR.translate_context(run_input.context or []) if run_input.context else ""
     agent = build_copilot_agent(services, case, context_lines)
     run_config = RunConfig(

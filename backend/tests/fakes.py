@@ -138,6 +138,8 @@ class FakeModel(Model):
         self._n = 0
         self._last_input = None
         self.research_hook = None      # optional callable(task_id, outs) -> output list or None
+        self.learn = False             # the editor nominates the reviewer's wish as a lesson
+        self.instructions: dict[str, str] = {}   # last system prompt per role
 
     # --- helpers --------------------------------------------------------
     def _call(self, name: str, args: dict) -> list:
@@ -155,6 +157,7 @@ class FakeModel(Model):
             "You are a research agent": "researcher", "You are the reviewer": "reviewer",
             "revision editor": "editor", "You are the report writer": "synthesizer",
             "report illustrator": "illustrator", "case assistant of DiligenceBrief": "copilot",
+            "You are the memory curator": "curator",
         }
         for marker, role in markers.items():
             if marker in (instructions or ""):
@@ -166,6 +169,7 @@ class FakeModel(Model):
                            tracing, previous_response_id=None, conversation_id=None, prompt=None) -> ModelResponse:
         role = self._role(system_instructions)
         self.calls.append(role)
+        self.instructions[role] = system_instructions or ""
         self._last_input = input
         users, outs = _split_input(input)
         text = "\n".join(users)
@@ -319,6 +323,11 @@ class FakeModel(Model):
             return self._final({"route": "edit", "reason": "render fixes", "edits": edits, "unresolved": [],
                                 "summary": f"{len(edits)} table(s) fixed"})
         instructions = text.split("## Reviewer instructions")[1] if "## Reviewer instructions" in text else ""
+        if self.learn and not outs and instructions.strip():
+            wish = instructions.strip().splitlines()[0].strip()
+            return self._call("note_lesson", {"kind": "preference", "text": f"Follow the reviewer's wish: {wish}",
+                                              "why": "asked in a revision", "roles": ["synthesizer", "editor"],
+                                              "applies_to": "any_case", "user_quote": wish})
         if "REWRITE" in instructions:
             return self._final({"route": "rewrite", "reason": "restructure requested", "edits": [],
                                 "unresolved": [], "summary": ""})
@@ -355,6 +364,29 @@ class FakeModel(Model):
                            "alt_text": "Timeline of events"})
         chosen.append({"figure_id": "G999", "section_heading": "Legal", "caption": "bogus", "alt_text": ""})
         return self._final({"figures": chosen, "notes": "ok"})
+
+
+    def _curator(self, text, outs):
+        """File every nomination: SKIP in the text -> skip; a nomination repeating an existing lesson's
+        text -> update; otherwise add (global when meant for any case; explicit when the user said
+        "from now on")."""
+        existing = dict((t.strip(), lid) for lid, t in re.findall(r"^(L\d+) \[.*\n  (.*?)(?: \|.*)?$", text, flags=re.M))
+        decisions = []
+        for block in re.split(r"^- Nomination ", text, flags=re.M)[1:]:
+            nid = int(re.match(r"(\d+)", block).group(1))
+            body = re.search(r"Text: (.*)", block).group(1).strip()
+            quote = (re.search(r'User quote: "(.*)"', block) or [None, ""])[1]
+            if "SKIP" in body:
+                decisions.append({"notes": [nid], "action": "skip", "reason": "not useful"})
+                continue
+            decisions.append({
+                "notes": [nid], "action": "update" if body in existing else "add", "target": existing.get(body, ""),
+                "merge_from": [], "kind": "preference" if quote else "lesson",
+                "scope": "global" if "any case" in block.split("\n")[0] else "case",
+                "roles": re.search(r"suggested for ([^,]+(?:, [a-z]+)*)", block).group(1).split(", "),
+                "text": body, "when": "", "why": "noted by an agent", "user_quote": quote,
+                "explicit": "from now on" in quote.lower(), "reason": "useful"})
+        return self._final({"decisions": decisions, "summary": f"{len(decisions)} decision(s)"})
 
 
 class FakeProvider(ModelProvider):

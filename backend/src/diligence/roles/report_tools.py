@@ -22,6 +22,7 @@ from ..report import figures as F
 from ..report import images as I
 from ..vision import VisionError, mentions_people, parse_verdict
 from .context import AgentContext
+from .memory_tools import note_lesson
 
 MAX_REVIEWS_PER_FIGURE = 3
 
@@ -326,5 +327,6 @@ def _as_png_bytes(data: bytes) -> bytes:
 
 ILLUSTRATOR_TOOLS = [
     list_figures, make_chart, inspect_figure, capture_screenshot, find_reference_images, add_reference_image,
+    note_lesson,
 ]
 SANDBOX_FIGURE_TOOLS = [register_sandbox_figure]
