@@ -106,7 +106,7 @@ Key design points:
   `data-block` id for reviewer annotations.
 * **Web UI** (React + AG-UI): case management on the left; overview, live agent monitoring,
   investigation board, reference library, figures and report review in the middle; checkpoints
-  (including the clarify dialogue) and a case assistant on the right. Every agent run streams as an
+  (including the proposed scope) and a case assistant on the right. Every agent run streams as an
   AG-UI sub-agent with its text, reasoning and tool calls.
 * **Resilient runs**: transient provider errors are retried (Agents SDK model retries) and an
   interrupted run resumes from its completed steps; a research task that still fails keeps the
@@ -224,8 +224,8 @@ uv run diligence serve                     # http://localhost:8765 (single user,
   excerpts and assessments, archived sources; drawer with the APA entry and the archived text with
   highlighted excerpts) · *Figures* · *Report* (review view with annotations, or the PDF) ·
   *Compare* (block-level diff between versions).
-* **Right**: everything that needs your decision: the open checkpoint (the clarify dialogue with
-  question selection, report review: accept, revise from annotations, redo figures, more research),
+* **Right**: everything that needs your decision: the open checkpoint (the proposed scope with
+  question selection and a comment box to revise it, report review: accept, revise from annotations, redo figures, more research),
   the agents' non-blocking questions (answer or keep their assumption), lessons learned in this
   case that wait for your approval, and the case assistant, which answers from the case data and
   can act (answer a checkpoint or an agent's question, pause / resume, pass something to remember)

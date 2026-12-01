@@ -226,3 +226,23 @@ async def test_fetcher_extracts_html_and_rejects_errors(caplog):
         with pytest.raises(FetchError):
             await f.fetch("file:///etc/passwd")
     assert not [r for r in caplog.records if r.name.startswith("trafilatura") and r.levelno >= 40]
+
+
+def test_model_settings_request_streamed_usage(settings):
+    """Streamed Chat Completions report token usage only when include_usage is requested."""
+    from diligence.llm import model_settings
+
+    assert model_settings(settings, "researcher").include_usage is True
+    settings.llm.api = "responses"
+    assert model_settings(settings, "researcher").include_usage is None
+
+
+async def test_search_ignores_invalid_recency_filter(settings):
+    from diligence.web.search import WebSearcher
+
+    seen = {}
+    searcher = WebSearcher(settings.search)
+    searcher._call = lambda q, kind, n, t: seen.update(t=t) or []
+    searcher.settings.min_interval_s = 0
+    await searcher.search("acme", timelimit="}call:default_api:web_search{")
+    assert seen["t"] is None

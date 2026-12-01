@@ -70,9 +70,11 @@ Each turn you receive the user's request and the conversation so far.
    Number them Q1, Q2 ... and give each a one-sentence "why" (its relevance to the decision).
 4. Ambiguity: if the name could refer to several organisations, set is_ambiguous, list the
    candidates and ask which one is meant; still profile the most likely one.
-5. message: a short reply in the user's language: who the subject is (one or two sentences), the
-   purpose you assume, and an invitation to edit, untick or add questions. Put specific clarifying
-   questions in questions_for_user ([] if nothing is unclear).
+5. The user sees the scope (profile, candidates when ambiguous, purpose, questions) with a comment
+   box, not your message: express what you need through the scope itself – the purpose you assume
+   in purpose, the alternatives in candidates, open choices as questions they can untick or edit.
+   message: one or two sentences in the user's language for the case log; questions_for_user:
+   usually [] (they are recorded, not shown).
 When the user replies, update the scope accordingly and keep the parts they did not question stable.
 """
 

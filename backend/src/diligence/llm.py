@@ -108,6 +108,9 @@ def model_settings(settings: Settings, role: str = "", **overrides) -> ModelSett
     * provider extra fields -> ``llm.extra_body``
     * transient-error retries -> ``llm.retry_attempts`` (runner-managed, streaming-safe: a stream
                                is only retried before it has produced output)
+    * ``include_usage``     -> always on: streamed Chat Completions only report token usage with
+                               ``stream_options.include_usage``, which the SDK requests by default
+                               for api.openai.com only (Gemini, DeepSeek ... would report 0)
     """
     llm = settings.llm
     kwargs: dict = {}
@@ -119,5 +122,7 @@ def model_settings(settings: Settings, role: str = "", **overrides) -> ModelSett
         kwargs["extra_body"] = dict(llm.extra_body)
     if llm.retry_attempts > 0:
         kwargs["retry"] = model_retry(llm.retry_attempts)
+    if llm.api != "responses":
+        kwargs["include_usage"] = True
     kwargs.update(overrides)
     return ModelSettings(**kwargs)

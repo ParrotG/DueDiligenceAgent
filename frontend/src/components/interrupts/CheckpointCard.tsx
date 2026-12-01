@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Bot, CheckCircle2, FileCheck2, MessagesSquare, Plus, User, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileCheck2, MessagesSquare, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { resumeCheckpoint } from "@/lib/live";
 import { useUi } from "@/lib/store";
-import type { CaseScope, ChatTurn, InterruptKind } from "@/lib/types";
+import type { CaseScope, InterruptKind } from "@/lib/types";
 import { cn, humanize } from "@/lib/utils";
 import { Badge, Button, ErrorNote, Input, Spinner, Textarea } from "../ui";
 
@@ -57,9 +57,7 @@ interface EditableQuestion { question: string; why: string; selected: boolean; o
 
 function ScopeReview({ payload, onSubmit }: { payload: Record<string, any>; onSubmit: Submit }) {
   const scope = payload.scope as CaseScope;
-  const conversation = (payload.conversation ?? []) as ChatTurn[];
   const [qs, setQs] = useState<EditableQuestion[]>(() => scope.questions.map((q) => ({ question: q.question, why: q.why, selected: true })));
-  const [reply, setReply] = useState("");
   const [purpose, setPurpose] = useState(scope.purpose);
   const [notes, setNotes] = useState("");
   const update = (i: number, patch: Partial<EditableQuestion>) => setQs((xs) => xs.map((q, j) => (j === i ? { ...q, ...patch } : q)));
@@ -67,30 +65,11 @@ function ScopeReview({ payload, onSubmit }: { payload: Record<string, any>; onSu
 
   return (
     <div className="flex flex-col gap-2 text-[12.5px]">
-      <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto rounded-md bg-panel p-2.5 scroll-thin">
-        {conversation.map((m, i) => (
-          <div key={i} className={cn("flex gap-2", m.role === "user" && "flex-row-reverse")}>
-            <span className={cn("mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full",
-                                m.role === "user" ? "bg-accent text-white" : "bg-accent-soft text-accent")}>
-              {m.role === "user" ? <User className="size-3" /> : <Bot className="size-3" />}
-            </span>
-            <div className={cn("max-w-[85%] rounded-lg px-2.5 py-1.5 whitespace-pre-wrap",
-                               m.role === "user" ? "bg-accent-soft" : "bg-canvas")}>{m.text}</div>
-          </div>
-        ))}
-      </div>
-      <div className="flex gap-1.5">
-        <Textarea rows={2} value={reply} onChange={(e) => setReply(e.target.value)} className="flex-1"
-                  placeholder="Reply to the clarify agent (purpose, which entity, what matters to you…)" />
-        <Button size="sm" variant="outline" disabled={!reply.trim()} className="self-end"
-                onClick={() => onSubmit({ action: "reply", text: reply }, "reply")}>Reply</Button>
-      </div>
-
       <div className="rounded-md bg-panel p-3">
         {scope.is_ambiguous && (
           <div className="mb-2 flex gap-2 rounded-md bg-warning-soft px-2.5 py-2 text-[#6d4d00]">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-            <div><b>Ambiguous subject.</b> Reply above if this is not the entity you mean.
+            <div><b>Ambiguous subject.</b> If this is not the entity you mean, say which one below and click “Revise scope”.
               {scope.candidates.length > 0 && (
                 <ul className="mt-1 list-disc pl-4">{scope.candidates.map((c, i) => <li key={i}><b>{c.name}</b>: {c.distinguishing_facts || c.description}</li>)}</ul>
               )}
@@ -139,13 +118,21 @@ function ScopeReview({ payload, onSubmit }: { payload: Record<string, any>; onSu
         </Button>
 
         <label className="mt-2 block">
-          <span className="mb-0.5 block text-[11.5px] font-medium text-ink-2">Notes for the investigators (optional)</span>
-          <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. focus on 2019 onwards" />
+          <span className="mb-0.5 block text-[11.5px] font-medium text-ink-2">Comments or corrections (optional)</span>
+          <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)}
+                    placeholder="e.g. the Singapore-listed company; focus on 2019 onwards" />
+          <span className="mt-0.5 block text-[11px] text-ink-3">
+            “Revise scope” sends them to the clarify agent for a new proposal; with “Start investigation” they go to the investigators.
+          </span>
         </label>
         <div className="mt-2.5 flex items-center justify-end gap-2">
           <span className="mr-auto text-[11.5px] text-ink-3">
             {chosen.length} question(s)
           </span>
+          <Button size="sm" variant="outline" disabled={!notes.trim()}
+                  onClick={() => onSubmit({ action: "reply", text: notes.trim() }, "revise the scope")}>
+            Revise scope
+          </Button>
           <Button size="sm" variant="primary" disabled={!chosen.length}
                   onClick={() => onSubmit({
                     action: "confirm", purpose, notes,

@@ -56,6 +56,8 @@ class WebSearcher:
         query = query.strip()
         if not query:
             return []
+        if timelimit not in (None, "d", "w", "m", "y"):  # never pass an invalid filter to ddgs
+            timelimit = None
         max_results = max_results or self.settings.max_results
         last_error: Exception | None = None
         for attempt in range(self.settings.retries + 1):

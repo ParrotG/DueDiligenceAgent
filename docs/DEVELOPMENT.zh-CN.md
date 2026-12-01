@@ -180,7 +180,8 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 
 - Token 只记录：`ToolEventHooks.on_llm_end` 在每次模型响应后把用量累加到 `cases.total_tokens`；
   `CaseStore.on_tokens` 回调由 `LiveHub.publish_tokens` 推送 AG-UI `STATE_DELTA`（JSON Patch `replace /total_tokens`），
-  网页实时更新。Token 不设上限。
+  网页实时更新。Token 不设上限。流式 Chat Completions 只有在请求 `stream_options.include_usage` 时才返回用量，SDK 默认只对
+  api.openai.com 请求，因此 `llm.model_settings` 对所有非 Responses 接口显式设置 `include_usage=True`（否则 Gemini/DeepSeek 等的流式运行记为 0）。
   每次运行结束后另写一行 `llm_runs` 明细，按 agent 汇总显示在概览页。
 - 瞬时错误分两层处理：
   1. `llm.model_settings` 为所有角色设置 SDK 官方的 `ModelSettings.retry`（`ModelRetrySettings`：网络错误/超时、
@@ -488,7 +489,7 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 | `lib/live.ts` | 工作流连接：`HttpAgent` 附着、reducer（把 AG-UI 事件整理成 subagent 卡片、事件列表、状态）、断线重连、空闲时轮询、`resumeCheckpoint` |
 | `lib/store.ts` | zustand：当前案件、标签页、选中内容（focus，同时作为助手上下文）、实时状态 |
 | `components/layout/*` | 顶栏（状态、实时 token 用量、暂停/取消/继续）、左栏（案件与报告下载）、主栏标签、右栏 |
-| `components/interrupts/CheckpointCard.tsx` | 两种检查点：调查范围（与 clarify 代理的对话、主体概况、问题勾选/编辑/新增、目的）、报告审阅的各个动作（含渲染检查剩余问题） |
+| `components/interrupts/CheckpointCard.tsx` | 两种检查点：调查范围（主体概况、候选主体、目的、问题勾选/编辑/新增；一个意见框：“Revise scope” 交给 clarify 代理重拟，“Start investigation” 作为给调查者的说明）、报告审阅的各个动作（含渲染检查剩余问题） |
 | `components/interrupts/AgentQuestionsCard.tsx` | 代理提给用户的非阻塞问题（右栏，检查点下方）：回答或保留默认假设 |
 | `components/memory/*` | Memory 对话框（`MemoryDialog`）、单条记忆及其操作（`LessonItem`）、右栏待批准卡片（`MemoryCard`） |
 | `components/CiteText.tsx` | 把文字中的 `[n]` 渲染成可点击的引用（打开参考文献抽屉） |

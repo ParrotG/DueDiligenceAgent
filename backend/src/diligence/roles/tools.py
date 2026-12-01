@@ -8,6 +8,8 @@ references can only quote text that is found in the archived source.
 
 from __future__ import annotations
 
+from typing import Literal
+
 import re
 from urllib.parse import urlparse
 
@@ -61,7 +63,8 @@ def _ref_tag(c: AgentContext, source_id: str) -> str:
 # =============================================================================== web
 @function_tool
 async def web_search(
-    ctx: RunContextWrapper[AgentContext], query: str, news: bool = False, recent: str = ""
+    ctx: RunContextWrapper[AgentContext], query: str, news: bool = False,
+    recent: Literal["", "d", "w", "m", "y"] = "",
 ) -> str:
     """Search the public web.
 
@@ -79,12 +82,15 @@ async def web_search(
             f"Search budget exhausted ({c.max_searches} searches). Work with the sources you have "
             "(list_links / search_library / read_source) and finish."
         )
+    query = " ".join((query or "").split())
+    if not query or "default_api" in query or "call:" in query:
+        return "Invalid query (it contains tool-call syntax). Call web_search again with a plain search query."
     c.searches += 1
     c.queries.append(query)
+    timelimit = recent.strip().lower() if isinstance(recent, str) and recent.strip().lower() in ("d", "w", "m", "y") \
+        else None
     try:
-        hits = await c.services.searcher.search(
-            query, kind="news" if news else "text", timelimit=recent or None
-        )
+        hits = await c.services.searcher.search(query, kind="news" if news else "text", timelimit=timelimit)
     except SearchError as exc:
         return f"Search failed: {exc}. Try a different query."
     if not hits:

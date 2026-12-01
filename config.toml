@@ -8,19 +8,19 @@
 
 [llm]
 # OpenAI-compatible endpoint. Leave empty to use the official OpenAI endpoint.
-base_url = "https://api.deepseek.com"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"   # Gemini OpenAI-compatible API
 # "chat_completions" works with any OpenAI-compatible provider;
 # "responses" only works with the official OpenAI Responses API;
 # "litellm" uses provider-native APIs through LiteLLM; the model name carries the provider
 #   prefix, e.g. model = "gemini/gemini-2.5-flash" (Gemini API; leave base_url empty).
 api = "chat_completions"
 # Default model for every agent role (override per role below).
-model = "deepseek-flash"
+model = "gemini-4-hydrogen"   # general tasks
 # How agents produce structured (JSON) output:
 #   "json_schema"  native strict JSON-schema response_format (official OpenAI and compatible providers)
 #   "json_object"  schema in the prompt + JSON mode for tool-less agents (e.g. DeepSeek)
 #   "prompt"       schema in the prompt only; output parsed and validated locally
-structured_output = "json_object"
+structured_output = "json_schema"
 # Optional sampling temperature; leave unset for reasoning models that reject it.
 # temperature = 0.2
 # Thinking / reasoning effort for reasoning models (applies to every role unless overridden
@@ -39,12 +39,13 @@ retry_attempts = 4
 resume_attempts = 2
 
 [llm.role_models]
-# Per-role model overrides; empty string = use llm.model.
-clarify = ""
-supervisor = ""
+# Per-role model overrides; empty string = use llm.model (general tasks). Important tasks
+# (scoping, directing and reviewing the investigation, writing the report) use the stronger model.
+clarify = "gemini-4-neon"
+supervisor = "gemini-4-neon"
 researcher = ""
-reviewer = ""
-synthesizer = ""
+reviewer = "gemini-4-neon"
+synthesizer = "gemini-4-neon"
 editor = ""
 illustrator = ""
 copilot = ""
