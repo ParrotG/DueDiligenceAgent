@@ -1,25 +1,211 @@
-[gemini]
-model = "gemini-4-neon"
-timeout_seconds = 90
-thinking_level = "MEDIUM"
+# DiligenceBrief global configuration (non-secret defaults).
+#
+# Secrets (API keys) belong in `.env.local` at the project root, never here.
+# Any value below can be overridden with an environment variable using the
+# `DILIGENCE_` prefix and `__` as the nesting delimiter, e.g.
+#   DILIGENCE_LLM__MODEL=gpt-5-mini
+#   DILIGENCE_WORKFLOW__MAX_TASKS=4
+
+[llm]
+# OpenAI-compatible endpoint. Leave empty to use the official OpenAI endpoint.
+base_url = "https://api.deepseek.com"
+# "chat_completions" works with any OpenAI-compatible provider;
+# "responses" only works with the official OpenAI Responses API;
+# "litellm" uses provider-native APIs through LiteLLM; the model name carries the provider
+#   prefix, e.g. model = "gemini/gemini-2.5-flash" (Gemini API; leave base_url empty).
+api = "chat_completions"
+# Default model for every agent role (override per role below).
+model = "deepseek-flash"
+# How agents produce structured (JSON) output:
+#   "json_schema"  native strict JSON-schema response_format (official OpenAI and compatible providers)
+#   "json_object"  schema in the prompt + JSON mode for tool-less agents (e.g. DeepSeek)
+#   "prompt"       schema in the prompt only; output parsed and validated locally
+structured_output = "json_object"
+# Optional sampling temperature; leave unset for reasoning models that reject it.
+# temperature = 0.2
+# Thinking / reasoning effort for reasoning models (applies to every role unless overridden
+# in [llm.role_reasoning_effort]). One of: "none", "minimal", "low", "medium", "high",
+# "xhigh", "max"; "" = provider default (parameter not sent). Sent as `reasoning_effort`
+# (Chat Completions) or `reasoning.effort` (Responses API). Supported values vary by provider.
+reasoning_effort = ""
+request_timeout_s = 120
+# HTTP-client retries for a request that fails before any response arrives.
+max_retries = 3
+# Runner-managed model retries (Agents SDK ModelRetrySettings): network errors, timeouts,
+# 408/409/429/5xx and provider retry-after hints, with exponential backoff. 0 = off.
+retry_attempts = 4
+# When a run still fails with a transient provider error (e.g. the connection drops while a
+# response is streaming), resume it from the steps it had completed, up to this many times.
+resume_attempts = 2
+
+[llm.role_models]
+# Per-role model overrides; empty string = use llm.model.
+clarify = ""
+supervisor = ""
+researcher = ""
+reviewer = ""
+synthesizer = ""
+editor = ""
+illustrator = ""
+copilot = ""
+
+[llm.role_reasoning_effort]
+# Per-role reasoning effort; "" = use llm.reasoning_effort. Typical trade-off: deeper thinking for
+# the supervisor and the reviewer (they reason about the evidence), cheaper for research agents.
+clarify = ""
+supervisor = ""
+researcher = ""
+reviewer = ""
+synthesizer = ""
+editor = ""
+illustrator = ""
+copilot = ""
+
+[llm.extra_body]
+# Provider-specific fields merged into every request body (empty = none). Use this for
+# vendor switches that are not part of the OpenAI API, for example a thinking on/off toggle:
+# thinking = { type = "enabled" }
+
+[llm.vision]
+# Image understanding (figure self-review, reference-image vetting, PDF layout check).
+#   "tool"    generic: images go to the vision model in a separate request and the agent gets a
+#             textual review back (works with every llm.api)
+#   "native"  the image is handed to the calling agent's own model as a tool-output image
+#             (needs llm.api = "responses" or "litellm"; falls back to "tool" otherwise)
+#   "off"     no image understanding (deterministic chart checks only)
+mode = "tool"
+# Empty values inherit [llm]: same endpoint, key and model. Set them to use a separate
+# multimodal model; its key goes in .env.local as DILIGENCE_LLM__VISION__API_KEY.
+model = ""
+api = ""            # "" | "chat_completions" | "litellm"
+base_url = ""
+max_image_px = 1280 # images are downscaled before upload
+detail = "auto"     # "auto" | "low" | "high" (OpenAI-style hint; ignored by some providers)
+timeout_s = 90
+
+[search]
+# DDGS backend: "auto" lets ddgs rotate between engines.
+backend = "auto"
+region = "us-en"
+safesearch = "moderate"
+max_results = 8
+# Minimum seconds between two search calls (politeness / rate-limit protection).
+min_interval_s = 1.0
+retries = 2
+
+[fetch]
+timeout_s = 20
+max_bytes = 8_000_000
+# Extracted text is truncated to this many characters before entering the library.
+max_chars = 60_000
+# PDFs: "docling" = page-marked layout text from docling's native (model-free) pipeline, so table
+# rows stay on one line and agents can read / search / view individual pages; "pypdf" = plain text.
+pdf_engine = "docling"
+max_pdf_bytes = 40_000_000
+max_pdf_pages = 400
+max_pdf_chars = 1_500_000
+# Hyperlinks kept per archived page (agents follow them with list_links).
+max_links = 400
+min_text_chars = 400          # below this, the static fetch is treated as failed
+playwright_enabled = true     # fallback renderer for JS-heavy pages (only when needed)
+playwright_timeout_s = 30
+cache_ttl_hours = 72
+concurrency = 4
+user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 DiligenceBrief/0.1"
+blocked_domains = ["facebook.com", "instagram.com", "tiktok.com", "pinterest.com"]
+# Per-domain User-Agent overrides. SEC EDGAR rejects requests without a contact address
+# (https://www.sec.gov/os/accessing-edgar-data); put your own contact e-mail here.
+[fetch.domain_user_agents]
+"sec.gov" = "DiligenceBrief research prototype contact@example.com"
+# Wikimedia asks API clients for a descriptive User-Agent.
+"wikimedia.org" = "DiligenceBrief/0.1 (academic due-diligence research prototype; python-httpx)"
+
+[storage]
+# Relative paths are resolved against the project root.
+data_dir = "data"
+cases_db = "cases.db"
+sessions_db = "sessions.db"
 
 [workflow]
-max_model_calls = 64
-max_source_calls = 24
-evaluator_source_reserve = 4
-max_topics = 8
-max_follow_up_rounds = 2
-history_turns = 6
-history_answer_chars = 8000
-evidence_excerpt_chars = 2000
-max_claims = 20
+# Language of the final report.
+report_language = "English"
+# Human checkpoints (the CLI `--auto` flag bypasses them): agree on the scope and questions
+# before the investigation starts, and review the drafted report.
+confirm_scope = true
+review_report = true
+clarify_max_turns = 16
+# Investigation. The supervisor delegates research tasks and maintains the investigation board.
+# Token usage is only monitored (shown live in the UI), never limited; the loop is bounded by the
+# round / task / per-agent turn and search caps.
+max_parallel_research = 3
+max_research_tasks = 16       # reference for the supervisor, not a hard limit
+supervisor_max_turns = 16     # tool calls within one supervisor round
+supervisor_max_rounds = 30
+# The reviewer challenges the supervisor's reasoning and posts progress notes for the user: on
+# request, before finishing, and after this many completed research tasks (0 = on request only).
+review_every_tasks = 3
+max_finish_reviews = 2
+researcher_max_turns = 30
+reviewer_max_turns = 16
+# Extra turns after max_turns in which a research agent may only record references from sources
+# it already read (no more searching) before giving its final answer. 0 = answer immediately.
+salvage_turns = 6
+synthesizer_max_turns = 14
+# Report revisions: the editor agent first judges the reviewer's annotations / instructions and
+# applies local block edits itself (figures carried over, no illustrator run); only changes with a
+# report-wide effect go to a full synthesizer rewrite. false = always rewrite.
+light_revisions = true
+# Render check: after the writer or the editor, the report text is checked as it will be rendered
+# (Markdown shown as raw syntax, broken tables, empty sections). The editor fixes what is found,
+# at most this many rounds; 0 = only report the problems.
+render_fix_rounds = 2
+illustrator_max_turns = 24
+# Per-agent-run tool budgets (web searches / page fetches).
+search_budget = { clarify = 8, researcher = 14, reviewer = 6, copilot = 3 }
+fetch_budget = { clarify = 6, researcher = 14, reviewer = 6, copilot = 3 }
 
-[sources]
-max_query_chars = 1200
-max_question_chars = 2000
-max_url_chars = 4096
-preview_wait_seconds = 30
-fetch_timeout_seconds = 20
-fetch_max_bytes = 5242880
-fetch_max_chars = 10000
-fetch_max_redirects = 3
+[sandbox]
+# Execution sandbox for researcher agents (shell / python / file tools):
+#   "docker"      separate hardened container per research task (recommended; needs Docker and
+#                 the image built by `docker compose build sandbox`)
+#   "unix_local"  host workspace directory, no OS isolation (development only)
+#   "none"        disabled
+# If the sandbox cannot start, agents continue without it and a warning is logged.
+backend = "docker"
+docker_image = "diligencebrief-sandbox:latest"
+# "none" disables network inside the sandbox container (recommended).
+docker_network = "none"
+docker_memory = "2g"
+docker_cpus = 2.0
+docker_pids_limit = 512
+# Default timeout for one command / python run inside the sandbox.
+exec_timeout_s = 120
+
+[report]
+# Output documents for every report version (data/cases/<id>/reports/report_v<N>.*).
+# The HTML page is always written (web review view and PDF source); "pdf" renders it with WeasyPrint.
+formats = ["md", "html", "pdf"]
+# Run the illustrator (called by the report writer as a sub-agent: charts from reference data,
+# visual review, evidence screenshots, reference images). false = standard figures only.
+illustrate = true
+max_figures = 8
+max_custom_charts = 3     # charts the illustrator draws itself in the sandbox (matplotlib)
+# Evidence figures (live-page screenshot with the quote highlighted, or an excerpt card from the
+# archived text) and Wikimedia Commons reference images.
+evidence_screenshots = 2
+reference_images = 1
+# Only these licences are accepted for external images (versions ignored, e.g. "CC BY-SA 4.0").
+allowed_image_licenses = ["cc0", "public domain", "pd", "cc by", "cc by-sa"]
+allow_people_images = false
+figure_dpi = 200
+page_size = "A4"      # A4 | Letter
+# PDF pages checked by the vision model after publishing (0 = off).
+layout_review_pages = 2
+organisation = "DiligenceBrief"
+
+[api]
+# Local web UI / API server (`diligence serve`). Single user; keep it bound to localhost.
+host = "127.0.0.1"
+port = 8765
+copilot_max_turns = 12    # tool turns of the assistant in the right-hand panel
+web_dist = ""             # built frontend ("" = auto: <root>/frontend/dist)

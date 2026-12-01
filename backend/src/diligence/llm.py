@@ -1,0 +1,123 @@
+"""LLM provider wiring for the OpenAI Agents SDK.
+
+Any OpenAI-compatible endpoint works: configure ``llm.base_url`` / ``llm.model``
+in ``config.toml`` and the key in ``.env.local`` (``DILIGENCE_LLM__API_KEY``).
+
+``llm.api = "litellm"`` routes every agent through LiteLLM instead, which speaks
+provider-native APIs (e.g. ``model = "gemini/gemini-2.5-flash"`` uses the Gemini
+API directly, including images in tool outputs).
+
+Tracing: the SDK's default exporter uploads traces to the OpenAI platform. We
+replace it with :class:`~diligence.observability.SqliteTraceProcessor` so traces
+stay local (and work with non-OpenAI endpoints).
+"""
+
+from __future__ import annotations
+
+from agents import (
+    Model,
+    ModelProvider,
+    ModelSettings,
+    set_default_openai_api,
+    set_default_openai_client,
+    set_trace_processors,
+)
+from agents.retry import ModelRetrySettings, retry_policies
+from openai import AsyncOpenAI
+from openai.types.shared import Reasoning
+
+from .config import Settings
+
+_configured = False
+
+
+class LLMConfigError(RuntimeError):
+    pass
+
+
+class LitellmKeyProvider(ModelProvider):
+    """Agents SDK model provider backed by LiteLLM, with our key / base URL."""
+
+    def __init__(self, api_key: str, base_url: str = ""):
+        self.api_key = api_key
+        self.base_url = base_url or None
+
+    def get_model(self, model_name: str | None) -> Model:
+        from agents.extensions.models.litellm_model import LitellmModel
+
+        return LitellmModel(model=model_name or "", base_url=self.base_url, api_key=self.api_key)
+
+
+def model_provider_for(settings: Settings) -> ModelProvider | None:
+    """Explicit model provider for the configured API flavour (None = SDK default client)."""
+    if settings.llm.api == "litellm":
+        return LitellmKeyProvider(settings.resolved_api_key(), settings.llm.base_url)
+    return None
+
+
+def configure_llm(settings: Settings, trace_processors: list | None = None) -> AsyncOpenAI | None:
+    """Configure the SDK-wide default client (idempotent)."""
+    global _configured
+    api_key = settings.resolved_api_key()
+    if not api_key:
+        raise LLMConfigError(
+            "No API key configured. Set DILIGENCE_LLM__API_KEY in .env.local at the project root."
+        )
+    if trace_processors is not None:
+        set_trace_processors(trace_processors)
+    if settings.llm.api == "litellm":
+        _configured = True
+        return None
+    client = AsyncOpenAI(
+        api_key=api_key,
+        base_url=settings.llm.base_url or None,
+        timeout=settings.llm.request_timeout_s,
+        max_retries=settings.llm.max_retries,
+    )
+    set_default_openai_client(client, use_for_tracing=False)
+    set_default_openai_api(settings.llm.api)
+    _configured = True
+    return client
+
+
+TRANSIENT_STATUSES = (408, 409, 429, 500, 502, 503, 504)
+
+
+def model_retry(attempts: int) -> ModelRetrySettings:
+    return ModelRetrySettings(
+        max_retries=attempts,
+        backoff={"initial_delay": 2.0, "max_delay": 30.0, "multiplier": 2.0, "jitter": True},
+        policy=retry_policies.any(
+            retry_policies.provider_suggested(),
+            retry_policies.retry_after(),
+            retry_policies.network_error(),
+            retry_policies.http_status(TRANSIENT_STATUSES),
+        ),
+    )
+
+
+def model_settings(settings: Settings, role: str = "", **overrides) -> ModelSettings:
+    """Model settings for an agent role.
+
+    Only explicitly configured values are sent, so providers that reject a parameter
+    (e.g. ``temperature`` on reasoning models) keep working with the defaults:
+
+    * ``temperature``       -> ``llm.temperature``
+    * reasoning effort      -> ``llm.role_reasoning_effort.<role>`` or ``llm.reasoning_effort``
+                               (Chat Completions: ``reasoning_effort``; Responses: ``reasoning.effort``)
+    * provider extra fields -> ``llm.extra_body``
+    * transient-error retries -> ``llm.retry_attempts`` (runner-managed, streaming-safe: a stream
+                               is only retried before it has produced output)
+    """
+    llm = settings.llm
+    kwargs: dict = {}
+    if llm.temperature is not None:
+        kwargs["temperature"] = llm.temperature
+    if effort := llm.reasoning_effort_for(role):
+        kwargs["reasoning"] = Reasoning(effort=effort)
+    if llm.extra_body:
+        kwargs["extra_body"] = dict(llm.extra_body)
+    if llm.retry_attempts > 0:
+        kwargs["retry"] = model_retry(llm.retry_attempts)
+    kwargs.update(overrides)
+    return ModelSettings(**kwargs)

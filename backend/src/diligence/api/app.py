@@ -1,0 +1,83 @@
+"""FastAPI application: REST API, AG-UI endpoints and the built web UI (single user, localhost)."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+
+from ..config import PROJECT_ROOT
+from ..services import Services
+from . import agui_workflow, copilot, routes, settings_api
+from .runs import RunManager
+from .state import case_state
+
+log = logging.getLogger(__name__)
+
+
+def create_app(services: Services | None = None, *, web_dist: Path | None = None) -> FastAPI:
+    owned = services is None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        svc = app.state.services
+        if svc is None:
+            svc = Services.create()
+            app.state.services = svc
+        app.state.runs = RunManager(svc)
+        svc.live.state_fn = lambda case_id: case_state(app.state.services, app.state.runs, case_id)
+        app.state.approvals = None
+        try:
+            yield
+        finally:
+            await app.state.runs.shutdown()
+            if owned:
+                await app.state.services.aclose()
+
+    app = FastAPI(title="DiligenceBrief", version="0.2", lifespan=lifespan, docs_url="/api/docs",
+                  openapi_url="/api/openapi.json")
+    app.state.services = services
+    app.include_router(routes.router)
+    app.include_router(settings_api.router)
+    app.include_router(agui_workflow.router)
+    app.include_router(copilot.router)
+
+    @app.get("/api/health")
+    async def health() -> dict:
+        return {"ok": True}
+
+    dist = web_dist or _web_dist(services)
+    if dist is not None and (dist / "index.html").is_file():
+        index = dist / "index.html"
+
+        @app.get("/{path:path}", include_in_schema=False)
+        async def spa(path: str, request: Request):
+            if path.startswith("api/"):
+                raise HTTPException(404)
+            target = (dist / path).resolve()
+            if path and dist.resolve() in target.parents and target.is_file():
+                return FileResponse(target)
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    else:
+        @app.get("/", include_in_schema=False)
+        async def no_ui() -> JSONResponse:
+            return JSONResponse({"message": "DiligenceBrief API. Build the web UI with `pnpm build` in frontend/ "
+                                            "or run its dev server (`pnpm dev`)."})
+
+    return app
+
+
+def _web_dist(services: Services | None) -> Path | None:
+    configured = services.settings.api.web_dist if services else ""
+    if not configured:
+        from ..config import get_settings
+
+        try:
+            configured = get_settings().api.web_dist
+        except Exception:  # noqa: BLE001
+            configured = ""
+    path = Path(configured) if configured else PROJECT_ROOT / "frontend" / "dist"
+    return path if path.is_absolute() else PROJECT_ROOT / path
