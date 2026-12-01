@@ -14,6 +14,8 @@ stay local (and work with non-OpenAI endpoints).
 
 from __future__ import annotations
 
+from typing import Any
+
 from agents import (
     Model,
     ModelProvider,
@@ -55,6 +57,55 @@ def model_provider_for(settings: Settings) -> ModelProvider | None:
     return None
 
 
+class _IndexedToolCallStream:
+    """Chat Completions stream that gives every streamed tool call its own ``index``.
+
+    Gemini's OpenAI-compatible API streams parallel tool calls with ``index=None`` (each with its
+    own id). The SDK groups tool-call deltas by index, so ``None`` -> 0 merged them into one call
+    with concatenated arguments, which then failed and made the next request a 400. Deltas that
+    carry an index (OpenAI, DeepSeek ...) pass through unchanged.
+    """
+
+    def __init__(self, stream: Any):
+        self._stream = stream
+
+    def __getattr__(self, name: str) -> Any:   # close(), response ... of the underlying stream
+        return getattr(self._stream, name)
+
+    async def __aiter__(self):
+        ids: dict[int, dict[str, int]] = {}
+        current: dict[int, int] = {}
+        async for chunk in self._stream:
+            for choice in getattr(chunk, "choices", None) or []:
+                delta = getattr(choice, "delta", None)
+                for tc in (getattr(delta, "tool_calls", None) or []) if delta is not None else []:
+                    if tc.index is not None:
+                        continue
+                    seen = ids.setdefault(choice.index, {})
+                    if tc.id:
+                        current[choice.index] = seen.setdefault(tc.id, len(seen))
+                    tc.index = current.get(choice.index, 0)
+            yield chunk
+
+
+class _IndexedToolCallCompletions:
+    def __init__(self, completions: Any):
+        self._completions = completions
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._completions, name)
+
+    async def create(self, *args: Any, **kwargs: Any) -> Any:
+        ret = await self._completions.create(*args, **kwargs)
+        return _IndexedToolCallStream(ret) if kwargs.get("stream") else ret
+
+
+def fix_streamed_tool_call_indexes(client: AsyncOpenAI) -> AsyncOpenAI:
+    """Patch ``client.chat.completions`` with :class:`_IndexedToolCallStream` (in place)."""
+    client.chat.completions = _IndexedToolCallCompletions(client.chat.completions)  # type: ignore[misc]
+    return client
+
+
 def configure_llm(settings: Settings, trace_processors: list | None = None) -> AsyncOpenAI | None:
     """Configure the SDK-wide default client (idempotent)."""
     global _configured
@@ -74,6 +125,7 @@ def configure_llm(settings: Settings, trace_processors: list | None = None) -> A
         timeout=settings.llm.request_timeout_s,
         max_retries=settings.llm.max_retries,
     )
+    fix_streamed_tool_call_indexes(client)
     set_default_openai_client(client, use_for_tracing=False)
     set_default_openai_api(settings.llm.api)
     _configured = True

@@ -246,3 +246,23 @@ async def test_search_ignores_invalid_recency_filter(settings):
     searcher.settings.min_interval_s = 0
     await searcher.search("acme", timelimit="}call:default_api:web_search{")
     assert seen["t"] is None
+
+
+async def test_streamed_parallel_tool_calls_without_index_are_split():
+    """Gemini streams parallel tool calls with index=None; each must get its own index."""
+    from types import SimpleNamespace as NS
+
+    from diligence.llm import _IndexedToolCallStream
+
+    def chunk(*calls):
+        return NS(choices=[NS(index=0, delta=NS(tool_calls=[NS(index=i, id=d, function=NS(arguments=a))
+                                                            for i, d, a in calls]))])
+
+    async def gen():
+        yield chunk((None, "a", '{"q":'))
+        yield chunk((None, None, '"x"}'))           # continuation of call "a"
+        yield chunk((None, "b", '{"q":"y"}'), (None, "c", '{"q":"z"}'))
+        yield chunk((5, "d", "{}"))                  # an explicit index passes through
+
+    out = [tc.index async for ch in _IndexedToolCallStream(gen()) for tc in ch.choices[0].delta.tool_calls]
+    assert out == [0, 0, 1, 2, 5]

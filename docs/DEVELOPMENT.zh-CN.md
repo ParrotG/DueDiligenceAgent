@@ -182,6 +182,8 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
   `CaseStore.on_tokens` 回调由 `LiveHub.publish_tokens` 推送 AG-UI `STATE_DELTA`（JSON Patch `replace /total_tokens`），
   网页实时更新。Token 不设上限。流式 Chat Completions 只有在请求 `stream_options.include_usage` 时才返回用量，SDK 默认只对
   api.openai.com 请求，因此 `llm.model_settings` 对所有非 Responses 接口显式设置 `include_usage=True`（否则 Gemini/DeepSeek 等的流式运行记为 0）。
+- Gemini 的 OpenAI 兼容接口在流式响应中给并行工具调用的 `index` 为空（每个调用 id 不同），SDK 会把它们合并成一个参数拼接的调用，
+  下一次请求随即 400。`llm.fix_streamed_tool_call_indexes` 包装默认客户端的 `chat.completions.create`，按 id 补上 index（有 index 的服务商不受影响）。
   每次运行结束后另写一行 `llm_runs` 明细，按 agent 汇总显示在概览页。
 - 瞬时错误分两层处理：
   1. `llm.model_settings` 为所有角色设置 SDK 官方的 `ModelSettings.retry`（`ModelRetrySettings`：网络错误/超时、
