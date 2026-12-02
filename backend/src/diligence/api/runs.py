@@ -13,11 +13,9 @@ import logging
 from typing import Any
 
 from ..storage.store import CaseStatus as S
-from ..workflow.orchestrator import ACTIONS, Orchestrator, Outcome
+from ..workflow.orchestrator import ACTIONS, WAITING, Orchestrator, Outcome
 
 log = logging.getLogger(__name__)
-
-WAITING = {S.AWAIT_SCOPE: "confirm_scope", S.AWAIT_REVIEW: "review_report"}
 
 
 class Busy(RuntimeError):

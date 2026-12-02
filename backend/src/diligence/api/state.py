@@ -7,7 +7,7 @@ from typing import Any
 from ag_ui.core import Interrupt
 
 from ..storage.store import CaseStatus as S
-from ..workflow.orchestrator import ACTIONS
+from ..workflow.orchestrator import ACTIONS, WAITING
 
 STAGE_ORDER = [
     ("clarifying", "Scope", (S.NEW, S.CLARIFYING, S.AWAIT_SCOPE)),
@@ -17,7 +17,6 @@ STAGE_ORDER = [
     ("review", "Review", (S.AWAIT_REVIEW,)),
     ("done", "Done", (S.DONE,)),
 ]
-WAITING_STATUSES = (S.AWAIT_SCOPE, S.AWAIT_REVIEW)
 
 INTERRUPT_MESSAGES = {
     "confirm_scope": "Agree on the investigation: check who is investigated, select, edit or add questions, "
@@ -71,7 +70,7 @@ def case_summary(services, runs, case: dict[str, Any]) -> dict[str, Any]:
         "id": case_id, "title": case["title"], "request": case["request"], "status": case["status"],
         "stage": stage_of(case["status"]), "created_at": case["created_at"], "updated_at": case["updated_at"],
         "total_tokens": case["total_tokens"], "running": runs.active(case_id), "pausing": runs.pausing(case_id),
-        "pending": pending["kind"] if pending and case["status"] in WAITING_STATUSES else None,
+        "pending": pending["kind"] if pending and case["status"] in WAITING else None,
         "open_questions": len(store.list_items(case_id, "user_question", statuses=["open"])),
         "memory_pending": len(services.memory.pending_for(case_id)) if services.memory is not None else 0,
         "overall_risk": latest[1].overall_risk if latest else None,
@@ -120,7 +119,7 @@ def case_state(services, runs, case_id: str) -> dict[str, Any]:
     inv = meta.get("investigation") or {}
     pending = store.pending_interrupt(case_id)
     interrupt = None
-    if pending and case["status"] in WAITING_STATUSES:
+    if pending and case["status"] in WAITING:
         interrupt = {"id": pending["id"], "kind": pending["kind"], "actions": ACTIONS[pending["kind"]],
                      "message": INTERRUPT_MESSAGES.get(pending["kind"], "")}
     stage = summary["stage"]

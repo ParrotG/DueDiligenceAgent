@@ -40,7 +40,7 @@ from ..storage.store import CaseStatus as S
 from .investigation import Investigation
 
 STAGES = ("scope", "investigation", "report")
-_WAITING = (S.AWAIT_SCOPE, S.AWAIT_REVIEW)
+WAITING = {S.AWAIT_SCOPE: "confirm_scope", S.AWAIT_REVIEW: "review_report"}  # status -> checkpoint
 # A status of earlier versions (token budget checkpoint); such cases resume the investigation.
 _LEGACY_BUDGET = "await_budget_decision"
 _PAUSE_AT = {"scope": S.INVESTIGATING, "investigation": S.SYNTHESIZING}
@@ -110,7 +110,7 @@ class Orchestrator:
                 continue
             if self.stop_after and _PAUSE_AT.get(self.stop_after) == status and response is None:
                 return Outcome(case_id, status, paused=True, message=f"paused after stage '{self.stop_after}'")
-            if response is None and status not in _WAITING and status != S.DONE and self.pause_check():
+            if response is None and status not in WAITING and status != S.DONE and self.pause_check():
                 self._emit(case_id, "run", f"paused before stage '{status}'", data={"paused": True})
                 return Outcome(case_id, status, paused=True, message=f"paused before stage '{status}'")
 
@@ -530,7 +530,7 @@ class Orchestrator:
     def _pending(self, case_id: str, status: str) -> Outcome:
         pending = self.store.pending_interrupt(case_id)
         if pending is None:  # e.g. config changed while paused: rebuild the checkpoint
-            kind = {S.AWAIT_SCOPE: "confirm_scope", S.AWAIT_REVIEW: "review_report"}[status]
+            kind = WAITING[status]
             return self._interrupt(case_id, kind, self._payload_for(case_id, kind))
         kind = pending["kind"]
         return Outcome(case_id, status, interrupt=Interrupt(pending["id"], kind, pending["payload"], ACTIONS[kind]))
