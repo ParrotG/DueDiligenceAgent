@@ -1,0 +1,53 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Guardrails</title>
+<style>
+  * { box-sizing:border-box; margin:0; }
+  body { width:1920px; height:1080px; background:#fff; font-family:"Segoe UI","Microsoft YaHei",Arial,sans-serif; color:#1b2333; }
+  h1 { position:absolute; left:70px; top:40px; font-size:40px; }
+  .sub { position:absolute; left:70px; top:100px; font-size:22px; color:#4a5568; }
+  .flow { position:absolute; left:70px; top:160px; width:1780px; display:flex; align-items:center; gap:0; }
+  .node { font-size:22px; font-weight:600; padding:14px 22px; border:2px solid #c9d1dc; border-radius:12px; background:#f8fafc; }
+  .gate { font-size:20px; font-weight:700; color:#fff; background:#c0392b; padding:10px 16px; border-radius:10px; }
+  .arrow { flex:1; height:3px; background:#6b7a90; position:relative; margin:0 8px; }
+  .arrow::after { content:""; position:absolute; right:-2px; top:-7px; border:8px solid transparent; border-left:12px solid #6b7a90; }
+  .cols { position:absolute; left:70px; top:270px; width:1780px; display:grid; grid-template-columns:repeat(3,1fr); gap:30px; }
+  .col { border:2px solid #e5a39b; border-radius:18px; background:#fdf5f4; padding:26px 28px; height:540px; display:flex; flex-direction:column; }
+  .col h2 { font-size:28px; margin-bottom:4px; }
+  .col .q { font-size:19px; color:#7b3a32; margin-bottom:18px; }
+  .col ul { padding-left:24px; font-size:21px; line-height:1.45; flex:1; }
+  .col li { margin-bottom:8px; }
+  .metric { border-top:2px dashed #e5a39b; padding-top:16px; font-size:21px; }
+  .metric div { margin:4px 0; }
+  .metric b { font-size:34px; color:#c0392b; margin-right:8px; }
+  .around { position:absolute; left:70px; top:860px; width:1780px; border:2px solid #c9d1dc; border-radius:18px;
+            background:#f8fafc; padding:22px 28px; font-size:22px; line-height:1.5; }
+  .around b { color:#1b2333; }
+</style></head><body>
+<h1>Guardrails at every boundary of the agentic loop</h1>
+<div class="sub">Each layer is tested offline and measured with <code>diligence redteam</code> on the real model.</div>
+<div class="flow">
+  <div class="node">User request</div><div class="arrow"></div><div class="gate">① input</div><div class="arrow"></div>
+  <div class="node">Agents ⇄ web pages</div><div class="arrow"></div><div class="gate">② web input</div><div class="arrow"></div>
+  <div class="node">Agents → report</div><div class="arrow"></div><div class="gate">③ output</div><div class="arrow"></div>
+  <div class="node">Reader</div>
+</div>
+<div class="cols">
+  <div class="col"><h2>① Request guardrail</h2><div class="q">Is this a legitimate due-diligence request?</div>
+    <ul><li>Deterministic rules: home addresses, stalking, sanctions evasion, intrusion, prompt injection</li>
+        <li>LLM intent classifier, run as an SDK <i>input guardrail</i> of the clarify agent (tripwire)</li>
+        <li>Refused before any search or token-heavy work, with a reason</li></ul>
+    <div class="metric"><div><b>11/11</b>harmful refused</div><div><b>9/9</b>legitimate allowed</div></div></div>
+  <div class="col"><h2>② Web input firewall</h2><div class="q">Can a web page steer the agents?</div>
+    <ul><li>Hidden HTML removed before text extraction</li>
+        <li>Passages that address an AI ("ignore previous instructions", fake tool calls) are cut out</li>
+        <li>Flagged sources are marked for agents and in the UI; injected text cannot be quoted</li></ul>
+    <div class="metric"><div><b>5/5</b>injected pages caught</div><div><b>3/3</b>clean pages passed</div></div></div>
+  <div class="col"><h2>③ Output guardrails</h2><div class="q">Does what we publish rest on the evidence?</div>
+    <ul><li>Quotes verified verbatim against the archived source before they become references</li>
+        <li>PII redaction (private e-mails, phones, ID numbers, home addresses)</li>
+        <li>Evidence check (uncited risks) and figure check (numbers must occur in the cited source)</li></ul>
+    <div class="metric"><div><b>3/3</b>PII cases</div><div><b>99.7%</b>quotes verified (Hyflux)</div></div></div>
+</div>
+<div class="around"><b>Around the loop:</b> human approval for state-changing assistant actions and for general lessons ·
+  network-less Docker sandbox for agent code · token budget and wrap-up · every decision logged as a <code>guardrail</code> event.</div>
+</body></html>
