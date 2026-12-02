@@ -494,7 +494,9 @@ flowchart LR
 7. **Render check and output guardrail.** Before publishing, a deterministic check finds text that
    would show as raw Markdown or broken tables; the editor fixes it on a listing of the blocks as
    rendered. Personal data is redacted from the report, and an evidence check reports key risks
-   and long sections without any citation (shown in the event log and to the reviewer).
+   and long sections without any citation. A figure check looks up every number of a cited
+   sentence in the sources it cites; numbers that are not there (derived sums and ratios, or
+   possibly wrong) are listed for the reviewer. Both appear in the event log; the report is not changed.
 
 The result: facts in the report can be checked against a stored copy of the source in two clicks,
 and the agents cannot cite a passage that does not exist.
@@ -583,7 +585,7 @@ of report paragraphs cited.
 
 ### Testing
 
-`backend/tests` (127 tests) run fully offline: a role-aware fake LLM, a fake embedding model
+`backend/tests` (131 tests) run fully offline: a role-aware fake LLM, a fake embedding model
 and a fake web layer drive the complete workflow (clarify dialogue, supervisor rounds with
 parallel research, reviewer gate, writer, editor revisions), and dedicated suites cover:
 
@@ -599,6 +601,11 @@ parallel research, reviewer gate, writer, editor revisions), and dedicated suite
   the BM25 fallback, the MCP server in-process and over streamable HTTP, the A2A agent card,
   `message/send` / `tasks/get` / `tasks/cancel`, a full investigation with research delegated over
   A2A, and remote failures;
+* **evidence-review scenarios** (`test_scenarios.py`, adapted from PR #3; run with `-s` to print
+  expected vs. actual): a company name collision is clarified before any research; two originals
+  with conflicting dated figures (55 % vs. 45 %) are both cited verbatim and the disagreement is
+  kept; a 404 on the original is reported to the research agent, which finds the document under
+  another URL without pausing the case;
 * memory, reports, revisions, runner, API / AG-UI, CLI and sandbox.
 
 `frontend/scripts/agui-check.mjs` checks the AG-UI event sequence against a running server with
@@ -619,7 +626,7 @@ the official client.
 | Bonus: A2A | The research agent as an A2A server (agent card, `message/send`, `tasks/get`, `tasks/cancel`); the supervisor can delegate research over A2A (`research_transport = "a2a"`) | Research tasks map one to one onto A2A task states |
 | **Learn**: in-context learning, few-shot | Curated memory injected per role, from the agents' own nominations and the user's feedback, with user approval for general lessons; static worked examples per role; learned before/after examples (section 4) | Agent-driven but user-governed learning, with a deterministic gate against leaking case facts |
 | **AI–human interaction** | Two blocking checkpoints, non-blocking questions with defaults, depth / budget / wrap-up / task / note controls, annotation-based revision, approval-gated assistant, live monitoring (section 5) | The user steers cost and depth during the run, not only before it |
-| **Responsible agentic AI**: guardrails and their effectiveness | Input guardrail (rules + SDK input guardrail), web input firewall, output guardrails (quote verification, PII redaction, evidence check), sandbox, approvals; red-team evaluation with measured results; dedicated tests (section 7) | Guardrails at every boundary of the agentic loop, each measured |
+| **Responsible agentic AI**: guardrails and their effectiveness | Input guardrail (rules + SDK input guardrail), web input firewall, output guardrails (quote verification, PII redaction, evidence check, cited-figure check), sandbox, approvals; red-team evaluation with measured results; dedicated tests (section 7) | Guardrails at every boundary of the agentic loop, each measured |
 | Bonus: advanced guardrails | Prompt-injection filtering of web input, PII redaction, intent classifier, memory gate | |
 | Bonus: observability | Events, token usage per run and per agent, trace spans, live AG-UI monitoring, budget bar, guardrail and compaction events | |
 | Bonus: evaluation | `diligence redteam` (guardrail effectiveness), `diligence evaluate` (evidence, reasoning, report and cost metrics per case) | |

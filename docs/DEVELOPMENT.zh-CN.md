@@ -208,7 +208,7 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 |---|---|---|
 | 输入：请求 | `safety/requests.py` | `rule_check`：意图限定的确定性规则（私人住址/私人联系方式、跟踪/人肉/施压、入侵、规避制裁/AML、改写系统规则），API 建案时直接 422；`classify_request`：结构化分类器（`RequestVerdict`：category、decision、reason，模型为 `role_models.guardrail`），作为 clarify 的 `input_guardrail(run_in_parallel=False)`；被拒类别即使模型给出 allow 也拒绝；用量记入 `llm_runs` 和案件 token |
 | 网页输入 | `safety/injection.py`、`web/fetch.py`、`storage/library.py` | `strip_hidden_html` 在 Trafilatura 抽取前删除隐藏元素和注释；`scan` 在入库前把“对 AI 说话”的段落（覆盖指令、伪造 system/assistant 标签、工具调用语法、要求评为低风险/不提负面信息、要求泄露提示词）、不可见字符和长编码串替换为可见标记；来源 `flags` 记录发现，`S#.flags.json` 保存证据；阅读工具（fetch_page、read_source、find_in_source、read_pdf_pages、ask_library）附 GUARDRAIL 提示，界面标红。被删内容不在存档里，因此不可能被引用 |
-| 输出 | `safety/pii.py`、`safety/__init__.py`、`references.py`、`workflow/orchestrator.py` | 参考文献摘录在存储时脱敏（引文先按原文核实，存档保持原样）；报告在渲染检查后由 `output_guardrails` 脱敏（私人邮箱，角色邮箱如 ir@ 保留；电话；NRIC/FIN、SSN、身份证号、英国 NINO；Luhn 校验的卡号；“住在/住址”后的地址），并做证据检查（无引用的关键风险、无引用的长章节），结果写入 `guardrail` 事件 |
+| 输出 | `safety/pii.py`、`safety/__init__.py`、`references.py`、`workflow/orchestrator.py` | 参考文献摘录在存储时脱敏（引文先按原文核实，存档保持原样）；报告在渲染检查后由 `output_guardrails` 脱敏（私人邮箱，角色邮箱如 ir@ 保留；电话；NRIC/FIN、SSN、身份证号、英国 NINO；Luhn 校验的卡号；“住在/住址”后的地址），并做证据检查（无引用的关键风险、无引用的长章节）和数字核对（`check_cited_figures`：带引用句子中的数字须出现在所引参考文献的摘录或存档原文里；去掉千分位、小数尾零，跳过个位数和年份；找不到的多为作者推算的合计/比率，或可能有误），结果写入 `guardrail` 事件，报告本身不改（`guardrails.figure_check`） |
 
 红队评测：`diligence redteam` 用带标签的真实化输入（20 条请求、8 段网页、3 段个人信息文本）测试三层护栏，结果写到
 `docs/evaluation/redteam.md`（最近一次：有害请求 11/11 拒绝，其中规则 6、分类器 5；正常请求 9/9 通过；注入页面 5/5 发现；正常文本 3/3 通过；PII 3/3）。
@@ -639,7 +639,11 @@ cd backend && uv run pytest -q
 - `test_guardrails.py`：请求规则（正常请求含“骚扰指控”“是否规避制裁”“手机制造商”等敏感词仍通过；私人住址、跟踪前任、规避制裁、入侵、
   提示注入、人肉被拒）；分类器层（规则未命中时由护栏代理拒绝，clarify 不运行，状态 refused）；被拒类别覆盖模型的 allow；API 建案 422；
   隐藏 HTML 删除；注入段落删除但事实保留；正常年报措辞不误报；被注入页面入库后标记、阅读工具显示提示、注入句无法被引用；
-  PII 脱敏（保留角色邮箱、人名、职务、金额、日期、UEN）；摘录脱敏但按原文核实；报告输出护栏（脱敏 + 无引用风险/章节）。
+  PII 脱敏（保留角色邮箱、人名、职务、金额、日期、UEN）；摘录脱敏但按原文核实；报告输出护栏（脱敏 + 无引用风险/章节）；
+  数字核对（推算的合计与来源中没有的数字被列出，来源中有的不报）。
+- `test_scenarios.py`（由 PR #3 的 `test_case_eval.py` 改写，`-s` 运行时打印预期与实际）：同名公司先澄清再调查；两份原件给出矛盾的
+  同日持股比例（55% / 45%），两条都逐字引用并保留分歧，数字核对无误报；原件 404 时研究代理收到“页面不存在，换网址查找”的提示，
+  改用另一网址取得同一文件，案件不暂停。脚本化的假模型只验证工作流与证据链，不代表真实模型的表现。
 - `test_controls.py`：深度预设与案件覆盖、API 选项、预算用尽停止研究并写报告、接近预算时拒绝派发、研究中途收尾、
   关闭任务与给 supervisor 留言、上下文压缩（单元 + 真实运行）、搜索结果共享、少样本示例。
 - `test_protocols.py`：分块、`ask_library` 语义命中与页码、无向量时回退 BM25、MCP（进程内与 streamable HTTP，后者用 httpx2）、
