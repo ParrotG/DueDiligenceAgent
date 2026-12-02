@@ -22,6 +22,7 @@ OpenAI-compatible API.
 7. [Responsible agentic AI, observability and testing](#7-responsible-agentic-ai-observability-and-testing)
 8. [Summary: how the project meets the brief](#8-summary-how-the-project-meets-the-brief)
 9. [Setup, usage and reference](#9-setup-usage-and-reference)
+10. [Team contributions and use of AI tools](#10-team-contributions-and-use-of-ai-tools)
 
 ---
 
@@ -648,17 +649,7 @@ when clients attach mid-run (per-connection AG-UI event tracking); provider diff
 (structured output modes, streamed usage, Gemini's streamed parallel tool calls without index,
 embeddings without index).
 
-**Group member contributions**
-
-| Member | Contributions |
-|---|---|
-| | |
-| | |
-| | |
-| | |
-
-AI assistance: this project was developed with the help of AI coding assistants; this is
-acknowledged in the presentation as required by the brief.
+Team contributions and the use of AI tools are listed at the end of this README ([section 10](#10-team-contributions-and-use-of-ai-tools)).
 
 ---
 
@@ -857,3 +848,17 @@ Commons with their licence and attribution recorded.
 
 Output is an automated preliminary screening of public information, not legal, financial or
 investment advice. Verify material findings with primary records.
+
+---
+
+## 10. Team contributions and use of AI tools
+
+| | Member | Part presented in the video | Main contributions |
+|---|---|---|---|
+| A | GAO YAOKUN | Overview | Testing and evaluation: offline test suites with a role-aware fake LLM and a fake web layer; evidence-review scenarios (same-name companies, conflicting originals, a missing original); red-team request and prompt-injection sets (`diligence redteam`); case metrics (`diligence evaluate`) |
+| B | GU SHUCHENG | Perceive and Reason | Context engineering and reasoning design: clarify agent and subject scoping; evidence layer with verified quotes; agentic RAG (`ask_library`); the supervisor's hypothesis-driven rounds and the reviewer as critic; request routing and editor routing |
+| C | GUO YUNQI | Action and Learn | Tools and protocols: web, PDF, vision and sandbox tools; MCP server and A2A agent; few-shot worked examples, memory curator and learned lessons; observability (events, token use, traces) |
+| D | HU JINTIAN | AI–human interaction and Responsible AI | Human-in-the-loop design and guardrails: scope and report checkpoints, depth and budget controls, annotation-based revision, approval-gated case assistant; request guardrail, web injection firewall, PII redaction, evidence and figure checks |
+
+**Use of AI tools.** This work used the Claude Opus 5.5 coding assistant (Anthropic). The group
+members reviewed and checked the work and take responsibility for it.
