@@ -267,6 +267,9 @@ class GuardrailSettings(BaseModel):
     # Personal data (private e-mail addresses, phone numbers, ID numbers ...) is redacted from
     # reference excerpts and the report.
     pii_redaction: bool = True
+    # Figures in a cited sentence of the report are looked up in the sources it cites; sentences
+    # with figures not found there are listed as a guardrail event (the report is not changed).
+    figure_check: bool = True
 
 
 class RagSettings(BaseModel):

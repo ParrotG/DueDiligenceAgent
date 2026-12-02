@@ -244,3 +244,26 @@ def test_output_guardrail_redacts_and_flags_unsupported_findings(services):
     assert any("risk.1" in p for p in problems) and not any("risk.2" in p for p in problems)
     assert any("Opinion" in p for p in problems)
     assert any("redacted" in n for n in notes) and len(events) == 2
+
+
+def test_cited_figures_must_occur_in_the_cited_source():
+    from types import SimpleNamespace
+
+    from diligence.safety import check_cited_figures, figures
+    from diligence.schemas import Excerpt, FinalReport, KeyRisk, ReportSection
+
+    assert figures("S$5,064 million, 6.10x, 1H2026, in 2025, 3 plants, up 15% [2]") == {"5064", "6.1", "15"}
+    ref = SimpleNamespace(n=1, source_id="S1", excerpts=[Excerpt(text="Net debt was S$13,856 million.")])
+    services = SimpleNamespace(
+        store=SimpleNamespace(list_references=lambda case_id: [ref]),
+        library=SimpleNamespace(text=lambda case_id, sid: "Cash 1,334; committed facilities 3,562; net debt 6.1x."))
+    report = FinalReport(
+        storyline="", title="t", subject="s", overall_risk="elevated", timeline=[], information_gaps=[],
+        excluded_notes="",
+        executive_summary="Net debt rose to S$13,856 million (6.1x) [1]. Liquidity totals S$4,896 million [1].",
+        key_risks=[KeyRisk(title="Claim", severity="medium", description="A S$26.59 million claim.", refs=[1])],
+        sections=[ReportSection(heading="Uncited", icon="", body="Turnover was S$3,771 million.")])
+    problems = check_cited_figures(services, "c1", report)
+    assert len(problems) == 2                       # the derived sum and the unsupported claim
+    assert "4896" in problems[0] and "13856" not in problems[0]
+    assert "risk 'Claim'" in problems[1] and "26.59" in problems[1]

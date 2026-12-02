@@ -100,6 +100,8 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
                                                            "fetched pages."),
         ("guardrails.pii_redaction", "Redact personal data", "Private e-mails, phones, ID numbers, home addresses "
                                                             "in excerpts and the report."),
+        ("guardrails.figure_check", "Check cited figures", "Figures in cited report sentences must occur in the "
+                                                            "cited sources; mismatches are listed in the event log."),
     ],
     "Retrieval": [
         ("rag.enabled", "Semantic retrieval (ask_library)", "Chunks + embeddings + BM25 over the case library."),

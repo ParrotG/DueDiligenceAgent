@@ -284,6 +284,10 @@ injection_scan = true
 # Personal data (private e-mail addresses, phone numbers, national ID / card numbers, home
 # addresses) is redacted from reference excerpts and from the report.
 pii_redaction = true
+# Figures in a cited sentence of the report must occur in the sources it cites; sentences with
+# figures that are not found (derived or possibly wrong) are listed as a guardrail event for the
+# reviewer. The report itself is not changed.
+figure_check = true
 
 [rag]
 # Semantic retrieval over the case library (tool ask_library): documents are split into chunks,
