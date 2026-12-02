@@ -152,7 +152,12 @@ class Fetcher:
                 raise FetchError(f"could not fetch {url}: {error}")
             if doc.status in (401, 403):
                 raise FetchError(f"HTTP {doc.status} for {url}: the site refuses automated access; "
-                                 "look for the same document elsewhere (official site, registry, other outlets)")
+                                 "look for the same document elsewhere (official site, registry, other outlets)",
+                                 status=doc.status)
+            if doc.status in (404, 410):
+                raise FetchError(f"HTTP {doc.status} for {url}: the page does not exist (moved or removed); search "
+                                 "for the same document under another URL (official site, exchange or registry "
+                                 "filings, other outlets) and note it if no copy can be found", status=doc.status)
             if doc.status >= 400:
                 raise FetchError(f"HTTP {doc.status} for {url}", status=doc.status)
             if not doc.text.strip():

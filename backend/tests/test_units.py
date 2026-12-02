@@ -215,10 +215,12 @@ async def test_fetcher_extracts_html_and_rejects_errors(caplog):
     async with Fetcher(FetchSettings(playwright_enabled=False, blocked_domains=["bad.com"]), None) as f:
         doc = await f.fetch("https://acme.test/profile")
         assert doc.method == "httpx" and "water treatment company" in doc.text and "menu" not in doc.text
-        with pytest.raises(FetchError):
+        with pytest.raises(FetchError, match="under another URL") as missing:
             await f.fetch("https://acme.test/missing")
-        with pytest.raises(FetchError, match="refuses automated access"):
+        assert missing.value.status == 404
+        with pytest.raises(FetchError, match="refuses automated access") as forbidden:
             await f.fetch("https://acme.test/forbidden")
+        assert forbidden.value.status == 403
         with pytest.raises(FetchError):
             await f.fetch("https://www.bad.com/x")
         with pytest.raises(FetchError):
