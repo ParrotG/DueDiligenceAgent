@@ -104,7 +104,9 @@ new → clarifying → await_scope_confirmation ─confirm→ investigating（su
   `token_budget`。`Services.workflow_for(case_id)` 把深度预设（`[workflow.presets.*]`：参考任务数、回合、研究代理回合、
   搜索/抓取预算、审查频率与意见上限）和案件自己的设置叠加到全局 `[workflow]` 上；`Investigation.wf` 每次读取，所以运行中修改立即生效。
   预算按案件累计 token 判断：达到 `budget_wrap_up`（默认 80%）后 `spawn_research` 拒绝派发、supervisor 输入中提示收尾；
-  达到 100% 时停止所有研究并直接写报告（`meta.stopped_by = "budget"`）。用户点“Wrap up”（`control` 的 `wrap_up` 或助手的
+  达到 100% 时停止所有研究并直接写报告（`meta.stopped_by = "budget"`）。预算是引导研究的参考值，不是精确上限：
+  已在运行的请求会跑完，报告写作、修订和助手在预算用尽后照常执行，所以最终用量可能超出预算
+  （Sembcorp 演示：预算 400 万，研究在 402 万时停止，加上报告、两次修订和助手问答共约 500 万）。用户点“Wrap up”（`control` 的 `wrap_up` 或助手的
   `control_run`）时 `meta.wrap_up = True`：研究立即停止，supervisor 跑最后一个回合整理回答和论断，不再审查，然后写报告
   （`stopped_by = "user"`）。报告撰写代理会在 information_gaps 中说明提前结束留下的未核实问题。等待研究任务时每 2 秒检查一次，
   所以收尾和预算不必等任务结束。旧版本留下的 `await_budget_decision` 状态在 `advance()` 时自动回到 investigating。

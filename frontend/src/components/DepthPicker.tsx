@@ -53,7 +53,8 @@ export function DepthPicker({ value, onChange, compact = false }: {
       {!compact && (
         <span className="text-[11.5px] text-ink-3">
           With a budget, no new research is dispatched at {Math.round((depths.data?.budget_wrap_up ?? 0.8) * 100)} % and
-          the report is written from the evidence gathered when it is used up. You can also wrap up at any time.
+          the report is written from the evidence gathered when it is used up. The budget is a reference that steers
+          the research, not an exact cap: the report and later revisions still run. You can also wrap up at any time.
         </span>
       )}
     </div>

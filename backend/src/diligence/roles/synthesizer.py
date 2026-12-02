@@ -66,7 +66,7 @@ def is_cut_off(report: FinalReport) -> bool:
     """A draft that stops mid-sentence, or lacks every closing part, was cut off by the output limit."""
     last = (report.sections[-1].body if report.sections else report.executive_summary).rstrip()
     closing = report.timeline or report.information_gaps or report.excluded_notes.strip()
-    return (bool(last) and not last.endswith(_SENTENCE_END)) or not closing
+    return (bool(last) and not last.endswith(_SENTENCE_END)) or (bool(report.sections) and not closing)
 
 
 async def complete_report(services, case_id: str, ctx: AgentContext, report: FinalReport, scope: CaseScope | None,
