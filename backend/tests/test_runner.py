@@ -211,3 +211,24 @@ async def test_salvage_phase_blocks_search_and_nudges_evidence(services, tmp_pat
     assert any("salvage phase" in e["message"] for e in services.store.list_events(case_id))
     runs = services.db.query("SELECT error FROM llm_runs WHERE case_id=?", (case_id,))
     assert any(r["error"] == "salvage_after_max_turns" for r in runs)
+
+
+async def test_follow_up_runs_do_not_re_check_the_input(services):
+    """Regression: after max_turns the forced final run used to re-run the input guardrail, which read the
+    "budget exhausted" system message as a prompt injection and refused a legitimate case."""
+    from agents import GuardrailFunctionOutput, input_guardrail
+
+    seen: list[str] = []
+
+    @input_guardrail(run_in_parallel=False)
+    async def guard(ctx, agent, input):
+        seen.append(str(input)[:40])
+        return GuardrailFunctionOutput(output_info=None, tripwire_triggered=len(seen) > 1)
+
+    services.model_provider = LoopingProvider()
+    case_id = services.store.create_case("x")
+    ctx = AgentContext.for_role(services, case_id, role="clarify", stage="clarifying")
+    agent = Agent[AgentContext](name="v", tools=list(RESEARCH_TOOLS), output_type=schemas.ResearchReport, model="m",
+                                input_guardrails=[guard])
+    out = await run_agent(ctx, agent, "Due diligence on Acme", max_turns=3)
+    assert out == schemas.ResearchReport(**REPORT) and len(seen) == 1

@@ -583,7 +583,7 @@ of report paragraphs cited.
 
 ### Testing
 
-`backend/tests` (123 tests) run fully offline: a role-aware fake LLM, a fake embedding model
+`backend/tests` (127 tests) run fully offline: a role-aware fake LLM, a fake embedding model
 and a fake web layer drive the complete workflow (clarify dialogue, supervisor rounds with
 parallel research, reviewer gate, writer, editor revisions), and dedicated suites cover:
 
@@ -716,7 +716,7 @@ cp .env.local.example .env.local
 | Structured output | `llm.structured_output` | `json_schema`, `json_object`, `prompt` |
 | Reasoning effort | `llm.reasoning_effort`, `[llm.role_reasoning_effort]` | `""` (provider default), `low`, `medium`, `high` … |
 | Vision | `[llm.vision]` | `mode` = `tool` / `native` / `off`; empty values inherit `[llm]` |
-| Context compaction | `llm.compact_keep_outputs`, `llm.compact_min_chars` | `6`, `1200` (0 = off) |
+| Context compaction | `llm.compact_keep_outputs`, `llm.compact_min_chars`, `llm.compact_skip_roles` | `6`, `1200` (0 = off), `["synthesizer", "editor"]` |
 | Depth and budget | `[workflow]` `depth`, `token_budget`, `budget_wrap_up`, `[workflow.presets.*]` | `standard`, `0` (unlimited), `0.8` |
 | Workflow limits | `[workflow]` | parallel research, rounds, turns, search / fetch budgets, review frequency and comment cap, render-fix rounds, `research_transport` (`local` / `a2a`) |
 | Guardrails | `[guardrails]` | `enabled`, `classify_requests`, `injection_scan`, `pii_redaction` |

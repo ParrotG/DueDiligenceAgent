@@ -282,3 +282,12 @@ def test_provider_errors_keep_their_reason():
     text = describe_error(exc)
     assert "Please pass a valid API key" in text and "DILIGENCE_LLM__API_KEY" in text and "HTTP 400" in text
     assert describe_error(ValueError("boom")) == "ValueError: boom"
+
+
+def test_report_title_loses_a_stray_quote():
+    from diligence.schemas import tidy_title
+
+    assert tidy_title('Report: Sembcorp (Power & Water Screening)"') == "Report: Sembcorp (Power & Water Screening)"
+    assert tidy_title('“Acme Water”  review') == "“Acme Water” review"
+    assert tidy_title('The "Acme" case') == 'The "Acme" case'
+    assert tidy_title("Acme's  report") == "Acme's report"

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 Level = Literal["high", "medium", "low"]
 
@@ -296,6 +296,33 @@ class FinalReport(BaseModel):
     information_gaps: list[str] = Field(description="Only material questions that could not be verified: what "
                                                     "is missing, why, and how it could be obtained.")
     excluded_notes: str = Field(description="Low-relevance material intentionally left out, briefly.")
+
+    @field_validator("title")
+    @classmethod
+    def _tidy_title(cls, v: str) -> str:
+        return tidy_title(v)
+
+
+class ReportCompletion(BaseModel):
+    """The missing end of a report draft that was cut off (output limit)."""
+
+    last_section_ending: str = Field(description="Text that completes the last section exactly where it stops: "
+                                                 "continue mid-sentence if needed, finish its argument briefly. "
+                                                 "'' if the section is complete.")
+    timeline: list[TimelineEntry]
+    information_gaps: list[str] = Field(description="Material questions that could not be verified: what is "
+                                                    "missing, why, and how it could be obtained.")
+    excluded_notes: str = Field(description="Low-relevance material intentionally left out, briefly.")
+
+
+def tidy_title(text: str) -> str:
+    """Collapse whitespace and drop a stray unbalanced double quote at either end (a common model slip)."""
+    text = " ".join(text.split())
+    for opening, closing in (('"', '"'), ("\u201c", "\u201d")):
+        balanced = (text.count(opening) % 2 == 0) if opening == closing else text.count(opening) == text.count(closing)
+        if not balanced:
+            text = text.strip(opening + closing).strip()
+    return text
 
 
 # --------------------------------------------------------------------------

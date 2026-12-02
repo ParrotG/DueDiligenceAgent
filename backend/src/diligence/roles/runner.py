@@ -40,7 +40,7 @@ from ag_ui_openai_agents import AGUITranslator
 from agents import Agent, RunConfig, RunContextWrapper, RunHooks, Runner, Tool
 from agents.run_config import CallModelData, ModelInputData
 from pydantic import BaseModel, ValidationError
-from agents.exceptions import ModelBehaviorError
+from agents.exceptions import InputGuardrailTripwireTriggered, ModelBehaviorError
 from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult
 
 from ..llm import describe_error
@@ -62,7 +62,8 @@ SALVAGE_MESSAGE = (
 )
 
 
-COMPACT_NOTE = "[older tool output compacted: {n} characters omitted to save context; call the tool again if you need the text]"
+COMPACT_NOTE = ("[older tool output compacted: {n} characters omitted to save context; rely on what you already "
+                "took from it, and call the tool again only for a specific passage you still need]")
 
 
 def _item_dict(item: Any) -> dict:
@@ -211,13 +212,14 @@ async def run_agent(
         group_id=ctx.case_id or None,
         trace_metadata={"case_id": ctx.case_id or "", "role": ctx.role, "task_id": ctx.task_id or ""},
         sandbox=sandbox_config,
-        call_model_input_filter=_compaction_filter(settings) if settings.llm.compact_keep_outputs > 0 else None,
+        call_model_input_filter=(_compaction_filter(settings) if settings.llm.compact_keep_outputs > 0
+                                 and ctx.role not in settings.llm.compact_skip_roles else None),
         **({"model_provider": ctx.services.model_provider} if ctx.services.model_provider else {}),
     )
 
     async def force_final(history: list) -> Any:
-        final_agent = agent.clone(
-            model_settings=dataclasses.replace(agent.model_settings, tool_choice="none")
+        final_agent = agent.clone(  # follow-up runs never re-check the user's input (see _followup)
+            model_settings=dataclasses.replace(agent.model_settings, tool_choice="none"), input_guardrails=[],
         )
         t1 = time.monotonic()
         result = await Runner.run(
@@ -246,7 +248,7 @@ async def run_agent(
         try:
             # A fresh clone: the outer run still holds `agent` (SandboxAgents refuse concurrent reuse).
             result = await Runner.run(
-                agent.clone(), history + [{"role": "user", "content": SALVAGE_MESSAGE}], context=ctx,
+                _followup(agent), history + [{"role": "user", "content": SALVAGE_MESSAGE}], context=ctx,
                 max_turns=salvage_turns, hooks=_HOOKS, run_config=run_config,
                 error_handlers={"max_turns": salvage_exhausted},
             )
@@ -273,6 +275,15 @@ async def run_agent(
                                f"{ctx.scratch['compacted_chars']:,} characters of old tool output out of each request",
                  {"saved_chars": ctx.scratch["compacted_chars"]})
     return output
+
+
+def _followup(agent: Agent) -> Agent:
+    """A fresh clone for a follow-up run of the same task (resume, retry, salvage, JSON repair).
+
+    Input guardrails check the *user's* input once, on the first run. A follow-up run's input is the
+    agent's own history plus system messages such as "your turn budget is exhausted", which a request
+    classifier would misread as an attempt to override the system."""
+    return agent.clone(input_guardrails=[])
 
 
 def _summary(output: Any) -> str:
@@ -306,12 +317,15 @@ async def _attempts(ctx, subagent_id, agent, input, *, max_turns, run_config, on
             ctx.emit("warning", f"{ctx.agent_label} produced invalid output (attempt {attempt + 1}): {exc}")
             last_error = exc
             attempt += 1
-            run_agent_obj, run_input, turns = agent.clone(), input, max_turns
+            run_agent_obj, run_input, turns = _followup(agent), input, max_turns
             continue
         except Exception as exc:
             partial = getattr(exc, "partial_result", None)
             run_data = getattr(exc, "run_data", None)
             wrapper = partial.context_wrapper if partial is not None else (run_data.context_wrapper if run_data else None)
+            if isinstance(exc, InputGuardrailTripwireTriggered):  # a refusal, not a failure of the agent
+                _record(ctx, model_name, wrapper, t0, True, "refused by the request guardrail")
+                raise
             _record(ctx, model_name, wrapper, t0, False, describe_error(exc)[:500])
             if resumes > 0 and partial is not None and is_transient(exc):
                 resumes -= 1
@@ -319,7 +333,7 @@ async def _attempts(ctx, subagent_id, agent, input, *, max_turns, run_config, on
                 ctx.emit("warning", f"{ctx.agent_label}: {describe_error(exc)}; resuming after "
                                     f"{done} completed step(s)")
                 # A fresh clone: sandbox agents refuse reuse while the failed run may still hold them.
-                run_agent_obj = agent.clone()
+                run_agent_obj = _followup(agent)
                 run_input = partial.to_input_list()
                 turns = max(2, turns - (partial.current_turn or 0))
                 continue
@@ -401,8 +415,8 @@ async def _parse_with_repair(ctx, agent, result, model: type[BaseModel], run_con
             "content": f"Your last reply was not valid JSON for the required schema: {summary}. "
                        "Reply again with ONLY the corrected JSON object.",
         }]
-        fixer = agent.clone(model_settings=dataclasses.replace(agent.model_settings, tool_choice="none")) \
-            if agent.tools else agent
+        fixer = agent.clone(model_settings=dataclasses.replace(agent.model_settings, tool_choice="none"),
+                            input_guardrails=[]) if agent.tools else _followup(agent)
         t1 = time.monotonic()
         repaired = await Runner.run(fixer, history, context=ctx, max_turns=2, hooks=_HOOKS, run_config=run_config)
         _record(ctx, model_name, repaired.context_wrapper, t1, ok=True, error="json_repair")

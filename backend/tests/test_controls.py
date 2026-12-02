@@ -240,3 +240,27 @@ def test_every_main_role_has_examples(role):
     from diligence.roles.examples import EXAMPLES
 
     assert "Weak" in EXAMPLES[role] or "blocking" in EXAMPLES[role].lower() or "route" in EXAMPLES[role]
+
+
+# ----------------------------------------------------------------------------- report writing after a stop
+async def test_budget_stop_caps_the_writer_and_completes_a_cut_off_draft(services):
+    from diligence.roles.synthesizer import BUDGET_STOP_TURNS, is_cut_off, run_synthesis
+
+    model = services.model_provider.model
+    model.cut_off = True
+    case_id = services.store.create_case("Due diligence on Acme Water Ltd")
+    services.store.update_meta(case_id, stopped_by="budget")
+    report = await run_synthesis(services, case_id, 1)
+    body = report.sections[-1].body
+    assert "excludes the losses from its headline profit" in body      # continued mid-sentence
+    assert report.information_gaps and report.timeline and not is_cut_off(report)
+    assert report.title == "Due diligence: Acme Water Ltd"              # stray quote dropped
+    assert "completer" in model.calls
+    messages = [e["message"] for e in services.store.list_events(case_id)]
+    assert any(f"at most {BUDGET_STOP_TURNS} writer turns" in m for m in messages)
+    assert any("cut off" in m for m in messages)
+    model.cut_off = False
+
+
+def test_writers_are_not_compacted(services):
+    assert {"synthesizer", "editor"} <= set(services.settings.llm.compact_skip_roles)

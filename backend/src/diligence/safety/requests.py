@@ -113,15 +113,16 @@ def build_classifier(settings) -> Agent:
 
 
 def _request_text(input) -> str:
+    """The user's request: the input string, or the *first* user message of an input list (later user
+    messages in a run history are system notes such as "your turn budget is exhausted")."""
     if isinstance(input, str):
         return input
-    parts = []
     for item in input:
         d = item if isinstance(item, dict) else getattr(item, "model_dump", lambda: {})()
         if d.get("role") == "user":
             c = d.get("content")
-            parts.append(c if isinstance(c, str) else str(c))
-    return "\n".join(parts)
+            return c if isinstance(c, str) else str(c)
+    return ""
 
 
 def user_turns(text: str) -> str:

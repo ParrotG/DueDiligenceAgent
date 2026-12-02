@@ -222,8 +222,13 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
   每次运行结束后另写一行 `llm_runs` 明细，按 agent 汇总显示在概览页。
 - **上下文压缩**：`RunConfig.call_model_input_filter = _compaction_filter(settings)`。每次调用模型前，`compact_history`
   把不在最新 `llm.compact_keep_outputs`（默认 6）个之内、且长于 `compact_min_chars`（默认 1200）的工具输出截成前 300 字符 + 说明
-  （“可再次调用工具取回”）；历史本身不变，因此每次请求的前缀稳定。节省量写入 `compaction` 事件。动机：真实案件中研究代理占全部 token 的
+  （“仅在仍需某段原文时再调用工具”）；历史本身不变，因此每次请求的前缀稳定。节省量写入 `compaction` 事件。动机：真实案件中研究代理占全部 token 的
   74–84%，单次请求平均输入 3–10 万 token，主要是重复发送已读过的页面。
+  `llm.compact_skip_roles`（默认 synthesizer、editor）不压缩：写作角色要引用读过的原文，压缩后会反复重读同几页
+  （Sembcorp 演示中 synthesizer 把同一份财报第 14–16 页读了 5 次，14 个回合耗尽）。
+- **报告写作的兜底**：预算耗尽（`stopped_by = budget`）后 synthesizer 最多 `BUDGET_STOP_TURNS = 6` 个回合，只用已收集的证据成稿。
+  若成稿在句中断开、或 timeline / information_gaps / excluded_notes 全空（输出上限截断的特征），`complete_report` 用无工具的
+  `ReportCompletion` 补上最后一节的结尾和收尾部分，并记一条 warning 事件。标题由 `tidy_title` 去掉模型偶尔留下的不成对引号。
 - 瞬时错误分两层处理：
   1. `llm.model_settings` 为所有角色设置 SDK 官方的 `ModelSettings.retry`（`ModelRetrySettings`：网络错误/超时、
      408/409/429/5xx、服务端 retry-after，指数退避，次数 `llm.retry_attempts`）。SDK 只在流还没有输出时重试。
@@ -592,7 +597,7 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 - `[memory]`：`enabled`、`max_per_role`（注入每个代理的条数上限）、`max_notes_per_run`、`auto_activate_case`、`curator_max_turns`、`curator_batch`、`few_shot`；curator 的模型和思考强度在 `[llm.role_models]` / `[llm.role_reasoning_effort]` 的 `curator`。
 - `[guardrails]`：`enabled`、`classify_requests`、`injection_scan`、`pii_redaction`；分类器模型为 `[llm.role_models] guardrail`。
 - `[rag]`：`enabled`、`embedding_model`、`dimensions`、`base_url`（空 = `llm.base_url`）、`chunk_chars`、`overlap_chars`、`top_k`、`batch`、`index_timeout_s`。
-- `llm.compact_keep_outputs` / `llm.compact_min_chars`：上下文压缩（0 = 关闭）。
+- `llm.compact_keep_outputs` / `llm.compact_min_chars`：上下文压缩（0 = 关闭）；`llm.compact_skip_roles`：不压缩的角色。
 - `[workflow]` 新增：`depth`、`token_budget`、`budget_wrap_up`、`review_midpoint`、`reviewer_max_items`、`research_transport`，
   以及 `[workflow.presets.quick|standard|deep]`（只能覆盖调查相关的值，见 `config.DEPTH_FIELDS`；`estimate_tokens` 用于界面提示）。
 - `[report]` 默认关闭：`illustrate`、`max_custom_charts`、`evidence_screenshots`、`reference_images`、`layout_review_pages`（只用确定性的标准图表），

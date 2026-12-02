@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from ..schemas import BlockEdit, FigureRecord, FinalReport, KeyRisk, TimelineEntry
+from ..schemas import BlockEdit, FigureRecord, FinalReport, KeyRisk, TimelineEntry, tidy_title
 
 LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _HEADING = re.compile(r"^#{2,4}\s+(.*)")
@@ -266,7 +266,7 @@ def apply_edits(report: FinalReport, edits: list[BlockEdit], figures: list[Figur
             continue
         if m.group(1):
             if e.op == "replace" and e.text.strip():
-                rep.title = " ".join(e.text.split())
+                rep.title = tidy_title(e.text)
                 res.applied.append(e)
             else:
                 res.problems.append(f"{e.block}: the title can only be replaced")

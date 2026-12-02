@@ -40,6 +40,9 @@ resume_attempts = 2
 # can re-read them). This keeps long research runs from re-sending every page they read. 0 = off.
 compact_keep_outputs = 6
 compact_min_chars = 1200
+# Roles that are never compacted: the report writers cite from what they read, and compacting
+# their pages only makes them read the same pages again.
+compact_skip_roles = ["synthesizer", "editor"]
 
 [llm.role_models]
 # Per-role model overrides; empty string = use llm.model (general tasks). Important tasks
@@ -178,8 +181,8 @@ light_revisions = true
 render_fix_rounds = 1
 illustrator_max_turns = 24
 # Per-agent-run tool budgets (web searches / page fetches).
-search_budget = { clarify = 8, researcher = 14, reviewer = 6, copilot = 3 }
-fetch_budget = { clarify = 6, researcher = 14, reviewer = 6, copilot = 3 }
+search_budget = { clarify = 5, researcher = 14, reviewer = 6, copilot = 3 }
+fetch_budget = { clarify = 4, researcher = 14, reviewer = 6, copilot = 3 }
 # How research tasks reach the research agents: "local" (in-process) or "a2a" (Agent2Agent JSON-RPC
 # to api.a2a_url, by default this server's own /a2a endpoint).
 research_transport = "local"

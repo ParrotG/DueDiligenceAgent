@@ -117,6 +117,9 @@ class LLMSettings(BaseModel):
     # can re-read anything it needs; quotes are always checked against the archived source.
     compact_keep_outputs: int = 6
     compact_min_chars: int = 1200
+    # Roles whose runs are never compacted: the writers cite from what they read, and a compacted
+    # page only makes them read it again.
+    compact_skip_roles: list[str] = Field(default_factory=lambda: ["synthesizer", "editor"])
     # Thinking/reasoning effort for reasoning models ("" = provider default, parameter not sent).
     reasoning_effort: ReasoningEffort = ""
     role_reasoning_effort: RoleReasoningEffort = Field(default_factory=RoleReasoningEffort)

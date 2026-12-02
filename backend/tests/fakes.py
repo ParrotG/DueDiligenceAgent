@@ -139,6 +139,7 @@ class FakeModel(Model):
         self._last_input = None
         self.research_hook = None      # optional callable(task_id, outs) -> output list or None
         self.learn = False             # the editor nominates the reviewer's wish as a lesson
+        self.cut_off = False           # the writer's draft stops mid-sentence (output limit)
         self.instructions: dict[str, str] = {}   # last system prompt per role
 
     # --- helpers --------------------------------------------------------
@@ -158,6 +159,7 @@ class FakeModel(Model):
             "revision editor": "editor", "You are the report writer": "synthesizer",
             "report illustrator": "illustrator", "case assistant of DiligenceBrief": "copilot",
             "You are the memory curator": "curator", "You are the request guardrail": "guardrail",
+            "You complete a due-diligence report draft": "completer",
         }
         for marker, role in markers.items():
             if marker in (instructions or ""):
@@ -296,6 +298,13 @@ class FakeModel(Model):
                               "refs": refs[:1]}],
                 "headings": ["Legal", "Financial condition"], "title": "Due diligence: Acme Water Ltd"})
         revised = "Revision instructions" in text
+        if self.cut_off:
+            return self._final({
+                "storyline": "", "title": 'Due diligence: Acme Water Ltd"', "subject": "Acme Water Ltd",
+                "overall_risk": "elevated", "executive_summary": f"Acme shows elevated risk {cites}.",
+                "key_risks": [], "sections": [{"heading": "Legal", "icon": "gavel",
+                                               "body": f"Details {cites}. Management excludes the losses from its"}],
+                "timeline": [], "information_gaps": [], "excluded_notes": ""})
         return self._final({
             "storyline": "Elevated risk because of disclosed issues.",
             "title": "Due diligence: Acme Water Ltd" + (" (rev)" if revised else ""), "subject": "Acme Water Ltd",
@@ -312,6 +321,13 @@ class FakeModel(Model):
                          {"date": "May 2022", "event": "Lawsuit filed", "refs": refs[:1]}],
             "information_gaps": ["Private financials: not public; request audited accounts."], "excluded_notes": "",
         })
+
+    def _completer(self, text, outs):
+        assert "excludes the losses from its" in text and "## References" in text
+        return self._final({"last_section_ending": "headline profit [1].",
+                            "timeline": [{"date": "2021", "event": "Disclosure", "refs": [1]}],
+                            "information_gaps": ["Ownership: not verified before the budget stop."],
+                            "excluded_notes": ""})
 
     def _editor(self, text, outs):
         """Route "rewrite" when the instructions say REWRITE; otherwise edit the annotated blocks
