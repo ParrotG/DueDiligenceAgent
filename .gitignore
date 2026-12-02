@@ -5,6 +5,9 @@
 # Runtime data
 data/
 
+# Demo and video material (screenshots, recordings, sample reports, slides): kept locally, not in git
+assets/
+
 # Python
 __pycache__/
 *.pyc
