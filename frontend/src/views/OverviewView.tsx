@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, Circle, CircleDot, RotateCcw } from "lucide-react";
+import { AlertTriangle, Check, Circle, CircleDot, RotateCcw, ShieldAlert } from "lucide-react";
 import { api } from "@/lib/api";
 import { retryTasks } from "@/lib/live";
 import { useLiveCase, useUi } from "@/lib/store";
@@ -39,6 +39,19 @@ export function OverviewView({ caseId }: { caseId: string }) {
             <div className="mx-4 mb-3 flex items-start gap-2 rounded-md bg-critical-soft px-3 py-2 text-[12.5px] text-critical">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
               <span>Last run failed: {st.last_outcome.message}. Fix the cause (see Activity) and press Resume.</span>
+            </div>
+          )}
+          {st.refusal && (
+            <div className="mx-4 mb-3 flex items-start gap-2 rounded-md bg-critical-soft px-3 py-2 text-[12.5px] text-critical">
+              <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
+              <span><b>Request refused by the guardrail</b> ({st.refusal.category.replace(/_/g, " ")}): {st.refusal.reason}
+                {" "}DiligenceBrief investigates organisations; start a new case with a due-diligence request.</span>
+            </div>
+          )}
+          {st.budget?.stopped_by && (
+            <div className="mx-4 mb-3 rounded-md bg-warning-soft px-3 py-2 text-[12.5px] text-[#6d4d00]">
+              The investigation was stopped early ({st.budget.stopped_by === "user" ? "you asked to wrap up"
+                : "the token budget was used up"}); the report lists what remains unverified.
             </div>
           )}
         </Card>

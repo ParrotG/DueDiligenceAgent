@@ -43,16 +43,33 @@ class NewCase(BaseModel):
     request: str = Field(min_length=3, max_length=4000)
     auto: bool = False                # run without human checkpoints
     start: bool = True
+    depth: str | None = None          # depth preset ("quick" | "standard" | "deep"); None = default
+    token_budget: int | None = Field(default=None, ge=0)   # tokens for this case (0 = unlimited)
 
 
 class CasePatch(BaseModel):
     title: str | None = None
     archived: bool | None = None
     auto: bool | None = None
+    depth: str | None = None
+    token_budget: int | None = Field(default=None, ge=0)
 
 
 class Control(BaseModel):
-    action: Literal["start", "pause", "cancel", "retry_tasks"]
+    action: Literal["start", "pause", "cancel", "retry_tasks", "wrap_up"]
+
+
+class SupervisorNote(BaseModel):
+    text: str = Field(min_length=2, max_length=2000)
+
+
+def _options(svc, body) -> dict[str, Any]:
+    wf = svc.settings.workflow
+    depth = body.depth or wf.depth
+    if depth not in wf.presets:
+        raise HTTPException(400, f"unknown depth {depth!r}; one of {sorted(wf.presets)}")
+    return {"auto": body.auto, "depth": depth,
+            "token_budget": wf.token_budget if body.token_budget is None else body.token_budget}
 
 
 @router.get("/cases")
@@ -65,8 +82,15 @@ async def list_cases(request: Request, archived: bool = False) -> list[dict[str,
 @router.post("/cases", status_code=201)
 async def create_case(body: NewCase, request: Request) -> dict[str, Any]:
     svc, runs = _svc(request), _runs(request)
+    if svc.settings.guardrails.enabled:
+        from ..safety.requests import rule_check
+
+        if (verdict := rule_check(body.request)) is not None:
+            svc.events.emit(None, "guardrail", f"request refused at creation ({verdict.category})", agent="web",
+                            data={"guardrail": "request", "category": verdict.category})
+            raise HTTPException(422, f"Request refused: {verdict.reason}")
     case_id = await Orchestrator(svc).start(body.request.strip())
-    svc.store.update_meta(case_id, options={"auto": body.auto})
+    svc.store.update_meta(case_id, options=_options(svc, body))
     if body.start:
         runs.start(case_id)
     return case_summary(svc, runs, svc.store.get_case(case_id))
@@ -86,10 +110,21 @@ async def patch_case(case_id: str, body: CasePatch, request: Request) -> dict[st
         svc.store.set_title(case_id, body.title.strip()[:200])
     if body.archived is not None:
         svc.store.update_meta(case_id, archived=True if body.archived else None)
+    options = dict(svc.store.get_meta(case_id).get("options") or {})
     if body.auto is not None:
-        options = dict(svc.store.get_meta(case_id).get("options") or {})
         options["auto"] = body.auto
+    if body.depth is not None:
+        if body.depth not in svc.settings.workflow.presets:
+            raise HTTPException(400, f"unknown depth {body.depth!r}")
+        options["depth"] = body.depth
+    if body.token_budget is not None:
+        options["token_budget"] = body.token_budget
+    if body.auto is not None or body.depth is not None or body.token_budget is not None:
         svc.store.update_meta(case_id, options=options)
+        if body.depth is not None or body.token_budget is not None:
+            svc.events.emit(case_id, "human", f"investigation settings changed: depth={options.get('depth')}, "
+                            f"budget={options.get('token_budget') or 'unlimited'}", agent="web",
+                            data={"options": options})
     return case_summary(svc, _runs(request), svc.store.get_case(case_id))
 
 
@@ -129,9 +164,65 @@ async def control(case_id: str, body: Control, request: Request) -> dict[str, An
     elif body.action == "pause":
         if not runs.pause(case_id):
             raise HTTPException(409, "the case is not running")
+    elif body.action == "wrap_up":
+        if case["status"] != "investigating":
+            raise HTTPException(409, "wrap-up is only possible during the investigation")
+        svc.store.update_meta(case_id, wrap_up=True)
+        svc.events.emit(case_id, "human", "wrap-up requested: research stops, the report is written from the "
+                        "evidence gathered so far", agent="web", data={"wrap_up": True})
+        if not runs.active(case_id):
+            try:
+                runs.start(case_id)
+            except (Busy, ValueError) as exc:
+                raise HTTPException(409, str(exc)) from exc
     elif not runs.cancel(case_id):
         raise HTTPException(409, "the case is not running")
     return case_state(svc, runs, case_id)
+
+
+@router.get("/depths")
+async def depths(request: Request) -> dict[str, Any]:
+    """Investigation depth presets with their token estimates, and the defaults of new cases."""
+    wf = _svc(request).settings.workflow
+    return {"default": wf.depth, "token_budget": wf.token_budget, "budget_wrap_up": wf.budget_wrap_up,
+            "presets": {name: {"estimate_tokens": wf.estimate_tokens(name),
+                               "max_research_tasks": wf.for_case({"depth": name}).max_research_tasks,
+                               "researcher_max_turns": wf.for_case({"depth": name}).researcher_max_turns}
+                        for name in wf.presets}}
+
+
+@router.post("/cases/{case_id}/supervisor_note")
+async def supervisor_note(case_id: str, body: SupervisorNote, request: Request) -> dict[str, Any]:
+    """A note from the user to the supervisor: delivered with its next round."""
+    from ..workflow.investigation import Investigation
+
+    svc = _svc(request)
+    case = _case(request, case_id)
+    if case["status"] not in ("investigating", "await_scope_confirmation", "clarifying", "new"):
+        raise HTTPException(409, "notes reach the supervisor only before or during the investigation")
+    text = body.text.strip()
+    Investigation(svc, case_id, emit=lambda *a, **k: None).add_news(f"Note from the user: {text}")
+    svc.events.emit(case_id, "human", f"note to the supervisor: {text[:300]}", agent="web", data={"text": text})
+    return {"ok": True}
+
+
+@router.post("/cases/{case_id}/tasks/{task_id}/close")
+async def close_task(case_id: str, task_id: str, request: Request) -> dict[str, Any]:
+    """The user closes a pending or running research task (its recorded references are kept)."""
+    from ..workflow.investigation import Investigation
+
+    svc = _svc(request)
+    _case(request, case_id)
+    row = svc.store.get_task(case_id, task_id)
+    if row is None:
+        raise HTTPException(404, f"unknown task {task_id}")
+    if row["status"] not in ("pending", "running"):
+        raise HTTPException(409, f"{task_id} is already {row['status']}")
+    svc.store.update_task(case_id, task_id, status="cancelled", error="closed by the user")
+    Investigation(svc, case_id, emit=lambda *a, **k: None).add_news(
+        f"The user closed {task_id} ({row['task'].question[:160]}). Do not reopen it unless asked.")
+    svc.events.emit(case_id, "task_closed", f"{task_id} closed by the user", agent="web", data={"task_id": task_id})
+    return {"ok": True}
 
 
 @router.get("/cases/{case_id}/events")

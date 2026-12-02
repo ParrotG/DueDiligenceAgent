@@ -32,6 +32,17 @@ class RecordResult:
     error: str = ""
 
 
+def _private(services, text: str) -> str:
+    """PII guardrail: excerpts leave the library (UI, report, other agents) with personal data redacted.
+    The quote was verified against the archived source before; the archive itself stays verbatim."""
+    g = services.settings.guardrails
+    if not (g.enabled and g.pii_redaction):
+        return text
+    from .safety.pii import redact
+
+    return redact(text).text
+
+
 def record_reference(services, case_id: str, source_id: str, *, quotes: list[str], summary: str = "",
                      note: str = "", assessment: str = "", reliability: str = "medium",
                      primary: bool | None = None, by: str = "", task_id: str = "") -> RecordResult:
@@ -58,11 +69,11 @@ def record_reference(services, case_id: str, source_id: str, *, quotes: list[str
         if (m.start, m.end) in known:
             continue
         known.add((m.start, m.end))
-        added.append(Excerpt(text=m.text, kind="quote", start=m.start, end=m.end,
+        added.append(Excerpt(text=_private(services, m.text), kind="quote", start=m.start, end=m.end,
                              page=page_at(text, m.start) if src.pages else None, note=note.strip(), added_by=by))
     summary = (summary or "").strip()
     if summary:
-        added.append(Excerpt(text=summary[:MAX_SUMMARY], kind="summary", note=note.strip(), added_by=by))
+        added.append(Excerpt(text=_private(services, summary[:MAX_SUMMARY]), kind="summary", note=note.strip(), added_by=by))
     if not added and (rejected or not (assessment.strip() and existing)):
         # (an assessment alone may extend an existing reference, but not when its quotes failed)
         return RecordResult(existing, rejected=rejected,

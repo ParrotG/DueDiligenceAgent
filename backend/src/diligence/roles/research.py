@@ -11,11 +11,12 @@ from __future__ import annotations
 
 from agents import Agent
 
-from ..llm import model_settings
+from ..llm import describe_error, model_settings
 from ..report.citations import cited_in
 from ..schemas import CaseScope, ClaimRecord, QuestionRecord, ResearchReport, ResearchTask
 from .board import scope_digest
 from .context import AgentContext
+from .examples import examples_for
 from .prompts import RESEARCHER, build_instructions
 from .runner import run_agent
 from .tools import RESEARCH_TOOLS
@@ -26,7 +27,7 @@ def build_research_agent(services, sandbox=None) -> Agent[AgentContext]:
     settings = services.settings
     kwargs = dict(
         name="researcher",
-        instructions=build_instructions(RESEARCHER),
+        instructions=build_instructions(RESEARCHER, extra=examples_for("researcher", settings)),
         model=settings.llm.model_for("researcher"),
         model_settings=model_settings(settings, "researcher"),
         tools=list(RESEARCH_TOOLS),
@@ -59,6 +60,10 @@ def research_input(services, case_id: str, scope: CaseScope | None, task: Resear
         parts.append(f"## Earlier task {prev['id']} (you continue it)\nQuestion: {prev['task'].question}\n"
                      f"Answer: {r.answer}\nOpen issues: {'; '.join(r.open_issues) or '-'}\n"
                      f"Queries tried: {'; '.join(r.queries_tried) or '-'}")
+    searched = [r for r in store.recent_searches(case_id, 40) if not r["agent"].endswith(f":{task.id}")]
+    if searched:
+        parts.append("## Searches other agents already ran in this case (results are cached; do not repeat them)\n"
+                     + "\n".join(f"- {r['query'].split('|')[0]} ({r['agent']})" for r in searched[:25]))
     n = len(store.reference_numbers(case_id))
     parts.append(f"The case library holds {len(store.list_sources(case_id))} archived sources and {n} references; "
                  "check them first.")
@@ -85,15 +90,15 @@ async def run_research(services, case_id: str, task: ResearchTask) -> ResearchRe
             agent = build_research_agent(services, sandbox)
             report = await run_agent(
                 ctx, agent, research_input(services, case_id, scope_row[1] if scope_row else None, task),
-                max_turns=services.settings.workflow.researcher_max_turns,
+                max_turns=services.workflow_for(case_id).researcher_max_turns,
                 sandbox_config=sandbox.run_config() if sandbox is not None else None,
-                salvage_turns=services.settings.workflow.salvage_turns,
+                salvage_turns=services.workflow_for(case_id).salvage_turns,
             )
     except Exception as exc:
         if not ctx.refs:
             raise
         # Keep what was recorded: the references are already stored.
-        error = f"{type(exc).__name__}: {exc}"[:500]
+        error = describe_error(exc)[:500]
         ctx.emit("warning", f"{task.id}: {error}; keeping {len(ctx.refs)} recorded reference(s)")
         report = ResearchReport(
             answer="The research agent stopped early; see the recorded references "

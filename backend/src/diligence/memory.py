@@ -99,6 +99,9 @@ class Memory:
         for x in rows:
             where = "this case" if x.scope == "case" else "all investigations"
             lines.append(f"- [{x.id}] ({x.kind}, {where}) {x.text}" + (f" When: {x.when}" if x.when else ""))
+            if x.example_after:   # few-shot: show what following the lesson looks like
+                lines.append("  Example" + (f" – instead of: \"{_clip(x.example_before)}\"" if x.example_before else "")
+                             + f" – write: \"{_clip(x.example_after)}\"")
         ids = [x.id for x in rows]
         self.lessons.mark_used(ids)
         if case_id:
@@ -150,7 +153,7 @@ class Memory:
             except Exception as exc:  # noqa: BLE001 - a failed batch must not block the queue
                 log.exception("memory curator failed")
                 for n in batch:
-                    n.status, n.outcome = "failed", f"curator failed: {type(exc).__name__}: {exc}"[:300]
+                    n.status, n.outcome = "failed", f"curator failed: {_describe(exc)}"[:300]
                     self.lessons.save_note(n)
                 self.services.events.emit(case_id, "warning", f"memory curator failed: {exc}"[:300],
                                           stage="memory", agent="curator")
@@ -267,8 +270,10 @@ class Memory:
         if d.action == "add" or (d.action in ("update", "merge") and not self.lessons.get(d.target or "-")):
             if not text:
                 raise ValueError("no lesson text")
+            before, after = _example(ns)
             rec = LessonRecord(id=self.lessons.next_id(), kind=d.kind, scope="case", case_id=case_id, roles=roles,
                                text=text, when=when, why=d.why.strip(), origin=origin, evidence=evidence,
+                               example_before=before, example_after=after,
                                status="active" if (self.cfg.auto_activate_case or explicit) else "proposed")
             if scope == "global":
                 if explicit:
@@ -293,6 +298,9 @@ class Memory:
                 target = target.model_copy(update=changes)
                 target.why = d.why.strip() or target.why
                 target.evidence = (target.evidence + evidence)[-8:]
+                before, after = _example(ns)
+                if after:
+                    target.example_before, target.example_after = before, after
                 if verified:
                     target.origin = "user"
                 msg = f"updated {target.id}"
@@ -333,7 +341,8 @@ class Memory:
 
     # ======================================================== user actions
     def create(self, *, text: str, kind: str = "preference", roles: list[str], scope: str = "global",
-               case_id: str | None = None, when: str = "", why: str = "") -> LessonRecord:
+               case_id: str | None = None, when: str = "", why: str = "", example_before: str = "",
+               example_after: str = "") -> LessonRecord:
         roles = clean_roles(roles)
         if not text.strip() or not roles:
             raise ValueError("a lesson needs text and at least one role")
@@ -341,6 +350,7 @@ class Memory:
             raise ValueError("a case lesson needs a case")
         rec = LessonRecord(id=self.lessons.next_id(), kind=kind, scope=scope, case_id=case_id, roles=roles,
                            text=text.strip(), when=when.strip(), why=why.strip(), origin="user", status="active",
+                           example_before=example_before.strip(), example_after=example_after.strip(),
                            evidence=[LessonEvidence(case_id=case_id or "", by="user", note="added by the user",
                                                     at=utcnow())])
         self.lessons.save(rec, actor="user", action="added")
@@ -350,7 +360,8 @@ class Memory:
     def edit(self, lesson_id: str, **fields: Any) -> LessonRecord:
         rec = self._get(lesson_id)
         allowed = {k: v for k, v in fields.items() if v is not None and k in
-                   ("text", "when", "why", "kind", "roles", "status", "scope", "case_id")}
+                   ("text", "when", "why", "kind", "roles", "status", "scope", "case_id", "example_before",
+                    "example_after")}
         if "roles" in allowed:
             allowed["roles"] = clean_roles(allowed["roles"])
             if not allowed["roles"]:
@@ -434,3 +445,22 @@ def _strings(value: Any) -> list[str]:
     if isinstance(value, list):
         return [s for v in value for s in _strings(v)]
     return []
+
+
+def _clip(text: str, n: int = 320) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _example(notes) -> tuple[str, str]:
+    """The worked example (before, after) of the first nomination that carries one."""
+    for n in notes:
+        if (n.example_after or "").strip():
+            return (n.example_before or "").strip()[:1500], n.example_after.strip()[:1500]
+    return "", ""
+
+
+def _describe(exc: BaseException) -> str:
+    from .llm import describe_error
+
+    return describe_error(exc)

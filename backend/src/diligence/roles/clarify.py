@@ -10,6 +10,7 @@ from __future__ import annotations
 from agents import Agent
 
 from ..llm import model_settings
+from ..safety.requests import request_guardrail
 from ..schemas import CaseScope, ClarifyTurn
 from .context import AgentContext
 from .prompts import CLARIFY, build_instructions
@@ -25,6 +26,7 @@ def build_clarify_agent(settings) -> Agent[AgentContext]:
         model_settings=model_settings(settings, "clarify"),
         tools=list(CLARIFY_TOOLS),
         output_type=ClarifyTurn,
+        input_guardrails=[request_guardrail] if settings.guardrails.enabled else [],
     )
 
 

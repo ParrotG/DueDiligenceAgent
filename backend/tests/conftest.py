@@ -11,7 +11,7 @@ from diligence.config import Settings
 from diligence.observability import SqliteTraceProcessor
 from diligence.services import Services
 
-from .fakes import FakeProvider, fake_fetch, fake_search
+from .fakes import FakeEmbedder, FakeProvider, fake_fetch, fake_search
 
 
 @pytest.fixture
@@ -20,7 +20,9 @@ def settings(tmp_path) -> Settings:
         storage={"data_dir": str(tmp_path / "data")},
         sandbox={"backend": "none"},
         workflow={"max_parallel_research": 2},
-        report={"formats": ["md", "html"], "layout_review_pages": 0},
+        # the secondary report features are off by default; the tests exercise them
+        report={"formats": ["md", "html"], "layout_review_pages": 0, "illustrate": True, "max_custom_charts": 3,
+                "evidence_screenshots": 2, "reference_images": 1},
     )
 
 
@@ -30,6 +32,7 @@ def services(settings):
     svc.model_provider = FakeProvider()
     svc.searcher.search = fake_search
     svc.fetcher.fetch = fake_fetch
+    svc.rag.embedder = FakeEmbedder()
     set_trace_processors([SqliteTraceProcessor(svc.store)])
     yield svc
     svc.db.close()

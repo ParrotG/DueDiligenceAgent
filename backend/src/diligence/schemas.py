@@ -144,6 +144,7 @@ class SourceRecord(BaseModel):
     pages: int = 0                    # PDF page count (0 = not a PDF)
     links: int = 0                    # number of extracted hyperlinks
     added_by: str = ""
+    flags: str = ""                   # guardrail findings ("injection: override x1, ...")
 
 
 # --------------------------------------------------------------------------
@@ -479,6 +480,9 @@ class LessonRecord(BaseModel):
     text: str
     when: str = ""                    # applicability condition ("" = always)
     why: str = ""
+    # A worked example (few-shot): the text before and after the change the lesson asks for.
+    example_before: str = ""
+    example_after: str = ""
     origin: Literal["user", "inferred"] = "inferred"
     status: Literal["proposed", "active", "rejected", "retired"] = "active"
     evidence: list[LessonEvidence] = Field(default_factory=list)
@@ -502,6 +506,8 @@ class LessonNote(BaseModel):
     applies_to: Literal["this_case", "any_case"] = "this_case"
     user_quote: str = ""
     user_context: str = ""            # the user's message the case assistant was answering (for verification)
+    example_before: str = ""          # optional worked example: text before the change ...
+    example_after: str = ""           # ... and after it (e.g. the user's rewrite of a paragraph)
     status: Literal["pending", "done", "failed"] = "pending"
     outcome: str = ""                 # what the curator did with it
     lesson_id: str = ""

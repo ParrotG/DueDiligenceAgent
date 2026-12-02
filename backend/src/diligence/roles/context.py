@@ -35,7 +35,7 @@ class AgentContext:
     def for_role(
         cls, services: "Services", case_id: str, role: str, stage: str, task_id: str | None = None
     ) -> "AgentContext":
-        wf = services.settings.workflow
+        wf = services.workflow_for(case_id)
         return cls(
             services=services,
             case_id=case_id,

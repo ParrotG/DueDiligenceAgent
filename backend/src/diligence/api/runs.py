@@ -125,8 +125,10 @@ class RunManager:
             services.events.emit(case_id, "run", "run cancelled", agent="web", data={"cancelled": True})
         except Exception as exc:  # noqa: BLE001 - reported to the client, case stays resumable
             log.exception("workflow run failed for %s", case_id)
-            outcome = {"type": "error", "message": f"{type(exc).__name__}: {exc}"[:800]}
-            services.events.emit(case_id, "error", f"run failed: {type(exc).__name__}: {exc}"[:800], agent="web")
+            from ..llm import describe_error
+
+            outcome = {"type": "error", "message": describe_error(exc)[:800]}
+            services.events.emit(case_id, "error", f"run failed: {describe_error(exc)}"[:800], agent="web")
         finally:
             self._pause.discard(case_id)
         self.last_outcome[case_id] = outcome

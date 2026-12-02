@@ -6,6 +6,7 @@ import { resumeCheckpoint } from "@/lib/live";
 import { useUi } from "@/lib/store";
 import type { CaseScope, InterruptKind } from "@/lib/types";
 import { cn, humanize } from "@/lib/utils";
+import { DepthPicker, type DepthValue } from "../DepthPicker";
 import { Badge, Button, ErrorNote, Input, Spinner, Textarea } from "../ui";
 
 const TITLES: Record<InterruptKind, { title: string; icon: React.ReactNode }> = {
@@ -60,6 +61,7 @@ function ScopeReview({ payload, onSubmit }: { payload: Record<string, any>; onSu
   const [qs, setQs] = useState<EditableQuestion[]>(() => scope.questions.map((q) => ({ question: q.question, why: q.why, selected: true })));
   const [purpose, setPurpose] = useState(scope.purpose);
   const [notes, setNotes] = useState("");
+  const [depth, setDepth] = useState<DepthValue>({ depth: payload.depth ?? "standard", budget: payload.token_budget ?? 0 });
   const update = (i: number, patch: Partial<EditableQuestion>) => setQs((xs) => xs.map((q, j) => (j === i ? { ...q, ...patch } : q)));
   const chosen = qs.filter((q) => q.selected && q.question.trim());
 
@@ -117,6 +119,8 @@ function ScopeReview({ payload, onSubmit }: { payload: Record<string, any>; onSu
           <Plus className="size-3.5" /> Add a question
         </Button>
 
+        <div className="mt-2"><DepthPicker value={depth} onChange={setDepth} compact /></div>
+
         <label className="mt-2 block">
           <span className="mb-0.5 block text-[11.5px] font-medium text-ink-2">Comments or corrections (optional)</span>
           <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)}
@@ -135,7 +139,7 @@ function ScopeReview({ payload, onSubmit }: { payload: Record<string, any>; onSu
           </Button>
           <Button size="sm" variant="primary" disabled={!chosen.length}
                   onClick={() => onSubmit({
-                    action: "confirm", purpose, notes,
+                    action: "confirm", purpose, notes, depth: depth.depth, token_budget: depth.budget,
                     questions: chosen.map((q) => ({ question: q.question.trim(), why: q.why })),
                   }, "start the investigation")}>
             <CheckCircle2 className="size-3.5" /> Start investigation

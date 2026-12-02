@@ -90,7 +90,8 @@ export function ReferencesView({ caseId }: { caseId: string }) {
                   <td className="py-2 pr-3"><div className="line-clamp-2">{s.title || s.final_url}</div>
                     <div className="text-[11.5px] text-ink-3">{s.site} · {s.method}{s.pages ? ` · ${s.pages} pages` : ""}
                       {s.links ? ` · ${s.links} links` : ""} · {Math.round(s.chars / 1000)}k chars</div></td>
-                  <td className="py-2"><Badge>{s.tier.replace(/_/g, " ")}</Badge></td>
+                  <td className="py-2"><Badge>{s.tier.replace(/_/g, " ")}</Badge>
+                    {s.flags && <div className="mt-1"><Badge className="bg-critical-soft text-critical" title={`Guardrail: ${s.flags}`}>injection removed</Badge></div>}</td>
                   <td className="py-2 text-ink-2">{s.published?.slice(0, 10) ?? "–"}</td>
                   <td className="py-2 text-accent">{s.ref ? `[${s.ref}]` : ""}</td>
                   <td className="py-2 pr-4">

@@ -15,9 +15,10 @@ from .board import claims_block, questions_block, reviews_block, scope_digest
 from .context import AgentContext
 from .memory_tools import note_lesson
 from .illustrator import place_figures, run_illustration
+from .examples import examples_for
 from .prompts import SYNTHESIZER, build_instructions
 from .runner import run_agent
-from .tools import find_in_source, read_pdf_pages, read_reference, read_source, search_references
+from .tools import ask_library, find_in_source, read_pdf_pages, read_reference, read_source, search_references
 
 
 @function_tool
@@ -48,8 +49,8 @@ async def make_figures(ctx: RunContextWrapper[AgentContext], requests: list[Figu
     return f"{len(figs)} figure(s) selected; they are placed automatically:\n{summary}"
 
 
-SYNTH_TOOLS = [search_references, read_reference, read_source, find_in_source, read_pdf_pages, make_figures,
-               note_lesson]
+SYNTH_TOOLS = [search_references, read_reference, read_source, find_in_source, ask_library, read_pdf_pages,
+               make_figures, note_lesson]
 
 
 def build_synthesizer_agent(settings, language: str = "English") -> Agent[AgentContext]:
@@ -57,7 +58,8 @@ def build_synthesizer_agent(settings, language: str = "English") -> Agent[AgentC
 
     return Agent[AgentContext](
         name="report_writer",
-        instructions=build_instructions(SYNTHESIZER, language=language, icons=", ".join(SUGGESTED)),
+        instructions=build_instructions(SYNTHESIZER, extra=examples_for("synthesizer", settings), language=language,
+                                        icons=", ".join(SUGGESTED)),
         model=settings.llm.model_for("synthesizer"),
         model_settings=model_settings(settings, "synthesizer"),
         tools=list(SYNTH_TOOLS),
@@ -88,6 +90,11 @@ def synth_input(services, case_id: str, scope: CaseScope | None, instructions: s
     kw = dict(excerpt_chars=320, max_excerpts=3, assessment_chars=260) if len(refs) <= 60 else \
         dict(excerpt_chars=200, max_excerpts=1, assessment_chars=160)
     parts.append(f"## References (cite as [n]; {len(refs)} in total)\n" + R.digest(services, case_id, **kw))
+    stopped = store.get_meta(case_id).get("stopped_by")
+    if stopped and previous is None:
+        who = "the user asked to wrap up" if stopped == "user" else "the case's token budget was used up"
+        parts.append(f"## Note\nThe investigation was stopped early ({who}). Report what the evidence shows and list "
+                     "the questions left unverified because of the early stop in information_gaps.")
     if previous is not None:
         parts.append("## Previous report version\n" + previous.model_dump_json(indent=1))
     if instructions:
@@ -109,7 +116,7 @@ async def run_synthesis(services, case_id: str, version: int, *, instructions: s
     agent = build_synthesizer_agent(services.settings, language)
     report: FinalReport = await run_agent(
         ctx, agent, synth_input(services, case_id, scope, instructions, previous),
-        max_turns=services.settings.workflow.synthesizer_max_turns,
+        max_turns=services.workflow_for(case_id).synthesizer_max_turns,
     )
     removed = clean_citations(report, store.reference_numbers(case_id))
     from ..report.icons import resolve

@@ -1,11 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Lightbulb, MessageSquareWarning, Search as SearchIcon, Target } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, Lightbulb, MessageSquareWarning, Search as SearchIcon, Send, Target, X } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { useLiveCase } from "@/lib/store";
 import type { Claim, TaskRow } from "@/lib/types";
 import { CLAIM_STATUS, cn, fmtTime, humanize, QUESTION_STATUS, SEVERITY } from "@/lib/utils";
-import { Badge, Card, Empty, Kv, Spinner } from "@/components/ui";
+import { Badge, Button, Card, Empty, ErrorNote, Input, Kv, Spinner, Tip } from "@/components/ui";
 import { CiteText, RefList } from "@/components/CiteText";
 import { TaskDot } from "./OverviewView";
 
@@ -119,8 +119,9 @@ export function BoardView({ caseId }: { caseId: string }) {
         )}
 
         <Card title="Research tasks">
+          {live.state?.status === "investigating" && <SupervisorNote caseId={caseId} />}
           {tasks.data?.length ? (
-            <ul className="divide-y divide-line-2">{tasks.data.map((t) => <TaskItem key={t.id} t={t} />)}</ul>
+            <ul className="divide-y divide-line-2">{tasks.data.map((t) => <TaskItem key={t.id} t={t} caseId={caseId} />)}</ul>
           ) : <Empty title="No research yet" className="py-6">The supervisor delegates research once the questions are agreed.</Empty>}
         </Card>
       </div>
@@ -151,8 +152,31 @@ function ClaimRow({ c }: { c: Claim }) {
   );
 }
 
-function TaskItem({ t }: { t: TaskRow }) {
+/** A note from the user to the supervisor, delivered with its next round. */
+function SupervisorNote({ caseId }: { caseId: string }) {
+  const [text, setText] = useState("");
+  const send = useMutation({ mutationFn: () => api.supervisorNote(caseId, text.trim()), onSuccess: () => setText("") });
+  return (
+    <div className="border-b border-line-2 px-3.5 py-2">
+      <div className="flex items-center gap-1.5">
+        <Input value={text} onChange={(e) => setText(e.target.value)} className="h-8 flex-1 text-[12.5px]"
+               placeholder="Note to the supervisor, e.g. “focus on the 2022 bond default; skip the ESG questions”"
+               onKeyDown={(e) => { if (e.key === "Enter" && text.trim().length > 1) send.mutate(); }} />
+        <Button size="sm" variant="outline" disabled={text.trim().length < 2} loading={send.isPending}
+                onClick={() => send.mutate()}><Send className="size-3.5" />Send</Button>
+      </div>
+      {send.isSuccess && <div className="mt-1 text-[11.5px] text-ink-3">Delivered with the supervisor's next round.</div>}
+      <ErrorNote error={send.error} />
+    </div>
+  );
+}
+
+function TaskItem({ t, caseId }: { t: TaskRow; caseId: string }) {
   const [open, setOpen] = useState(false);
+  const qc = useQueryClient();
+  const close = useMutation({ mutationFn: () => api.closeTask(caseId, t.id),
+                              onSuccess: () => qc.invalidateQueries({ queryKey: ["tasks", caseId] }) });
+  const active = t.status === "pending" || t.status === "running";
   const r = t.result;
   return (
     <li className="text-[13px]">
@@ -163,6 +187,14 @@ function TaskItem({ t }: { t: TaskRow }) {
         <span className="min-w-0 flex-1 truncate">{t.task.question}</span>
         {t.refs.length > 0 && <Badge>{t.refs.length} ref{t.refs.length === 1 ? "" : "s"}</Badge>}
         {r && <Badge className={SEVERITY[r.confidence]?.cls}>{r.confidence}</Badge>}
+        {active && (
+          <Tip content="Close this task (its recorded references are kept)">
+            <span role="button" aria-label={`Close ${t.id}`} onClick={(e) => { e.stopPropagation(); close.mutate(); }}
+                  className="rounded p-0.5 text-ink-3 hover:bg-line-2 hover:text-critical">
+              <X className="size-3.5" />
+            </span>
+          </Tip>
+        )}
       </button>
       {open && (
         <div className="flex flex-col gap-1.5 px-3.5 pb-3 pl-14 text-[12.5px]">

@@ -58,7 +58,7 @@ What you can do
   to the clarify agent, accept / revise the report, redo figures,
   add research) with respond_to_checkpoint, answer a question the agents asked the user with
   answer_agent_question, add annotations to report blocks with add_annotation, and pause /
-  resume / cancel the background run with control_run. respond_to_checkpoint and control_run
+  resume / cancel / wrap up the background run with control_run. respond_to_checkpoint and control_run
   require the reviewer's approval in the panel; state clearly what you are about to submit.
 * Report revisions work best as annotations (one per issue, anchored to the block); then
   submit "revise" with the annotation ids.
@@ -319,14 +319,28 @@ def answer_agent_question(w: RunContextWrapper[CopilotContext], item_id: str, an
 
 
 @function_tool(needs_approval=True)
-async def control_run(w: RunContextWrapper[CopilotContext], command: Literal["resume", "pause", "cancel"]) -> str:
-    """Resume an idle case, pause it after the current stage, or cancel the running stage (needs approval).
+async def control_run(w: RunContextWrapper[CopilotContext],
+                      command: Literal["resume", "pause", "cancel", "wrap_up"]) -> str:
+    """Resume an idle case, pause it after the current stage, cancel the running stage, or wrap up the
+    investigation (stop research and write the report from the evidence gathered) (needs approval).
 
     Args:
-        command: resume | pause | cancel.
+        command: resume | pause | cancel | wrap_up.
     """
     c = _ctx(w)
     runs = c.runs
+    if command == "wrap_up":
+        if c.services.store.get_case(c.case_id)["status"] != S.INVESTIGATING:
+            return "Wrap-up is only possible during the investigation."
+        c.services.store.update_meta(c.case_id, wrap_up=True)
+        c.services.events.emit(c.case_id, "human", "wrap-up requested (assistant)", agent="copilot",
+                               data={"wrap_up": True})
+        if not runs.active(c.case_id):
+            try:
+                runs.start(c.case_id)
+            except (Busy, ValueError) as exc:
+                return str(exc)
+        return "Wrap-up requested: research stops and the report will be written from the evidence gathered."
     if command == "pause":
         return "Pause requested." if runs.pause(c.case_id) else "The case is not running."
     if command == "cancel":
@@ -374,6 +388,8 @@ def remember(w: RunContextWrapper[CopilotContext], text: str, why: str, roles: l
 
 READ_TOOLS = [get_case_status, get_board, search_references, get_reference, search_sources, get_report_outline,
               get_report_block, list_annotations]
+# With the case-library MCP server (api.copilot_mcp) the board / reference / source tools come from it.
+MCP_COVERED = {"get_board", "search_references", "get_reference", "search_sources"}
 ACTION_TOOLS = [add_annotation, respond_to_checkpoint, answer_agent_question, control_run, remember]
 
 
@@ -400,12 +416,22 @@ def build_copilot_agent(services, case: dict[str, Any], context_lines: str = "")
         block = memory.prompt_block("copilot", case["id"], agent_label="copilot")
         if block:
             instructions += "\n\n" + block
+    read_tools, mcp_servers = list(READ_TOOLS), []
+    if settings.api.copilot_mcp:
+        from ..mcp_server import InProcessMCP, build_mcp
+
+        read_tools = [t for t in READ_TOOLS if t.name not in MCP_COVERED]
+        mcp_servers = [InProcessMCP(build_mcp(services, case["id"]))]
+        instructions += ("\n\nThe board, references and archived sources are read through the case-library MCP "
+                         "server (case_overview, search_references, get_reference, search_library, ask_library, "
+                         "find_in_source, read_source).")
     return Agent[CopilotContext](
         name="case_assistant",
         instructions=instructions,
         model=settings.llm.model_for("copilot"),
         model_settings=model_settings(settings, "copilot"),
-        tools=[*READ_TOOLS, *ACTION_TOOLS],
+        tools=[*read_tools, *ACTION_TOOLS],
+        mcp_servers=mcp_servers,
     )
 
 
@@ -445,6 +471,17 @@ async def copilot_events(app_state, run_input: RunAgentInput):
     )
     approvals = getattr(app_state, "approvals", None) or approval_signer(services.settings)
     app_state.approvals = approvals
+    for server in agent.mcp_servers:   # in-process MCP connection for this run
+        await server.connect()
+    try:
+        async for ev in _run_copilot(services, case_id, agent, ctx, run_input, run_config, approvals):
+            yield ev
+    finally:
+        for server in agent.mcp_servers:
+            await server.cleanup()
+
+
+async def _run_copilot(services, case_id, agent, ctx, run_input, run_config, approvals):
     resumed = await resume_tool_calls(agent, run_input, context=ctx, run_config=run_config, approvals=approvals)
     events = None
     t0 = time.monotonic()

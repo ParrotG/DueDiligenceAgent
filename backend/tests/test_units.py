@@ -266,3 +266,19 @@ async def test_streamed_parallel_tool_calls_without_index_are_split():
 
     out = [tc.index async for ch in _IndexedToolCallStream(gen()) for tc in ch.choices[0].delta.tool_calls]
     assert out == [0, 0, 1, 2, 5]
+
+
+def test_provider_errors_keep_their_reason():
+    """Gemini returns the error body as a JSON list; the reason must reach the UI."""
+    import httpx
+    import openai
+
+    from diligence.llm import describe_error
+
+    req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+    resp = httpx.Response(400, request=req, json=[{"error": {"code": 400, "message": "Please pass a valid API key",
+                                                             "status": "INVALID_ARGUMENT"}}])
+    exc = openai.BadRequestError("Error code: 400", response=resp, body=None)
+    text = describe_error(exc)
+    assert "Please pass a valid API key" in text and "DILIGENCE_LLM__API_KEY" in text and "HTTP 400" in text
+    assert describe_error(ValueError("boom")) == "ValueError: boom"

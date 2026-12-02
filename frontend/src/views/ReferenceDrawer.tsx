@@ -45,6 +45,7 @@ function ReferenceDetail({ caseId, n }: { caseId: string; n: number }) {
         <Badge className={RELIABILITY[r.reliability]?.cls}>{RELIABILITY[r.reliability]?.label ?? r.reliability}</Badge>
         {s && <Badge>{s.tier.replace(/_/g, " ")}</Badge>}
         {s?.pages ? <Badge>PDF · {s.pages} pages</Badge> : null}
+        {s?.flags && <Badge className="bg-critical-soft text-critical" title={`Guardrail: ${s.flags}`}>injection removed</Badge>}
         {s && <a href={s.final_url} target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-1 text-accent-2 hover:underline">
           live page <ExternalLink className="size-3" /></a>}
       </div>
@@ -115,6 +116,7 @@ function SourceDetail({ caseId, id, quote }: { caseId: string; id: string; quote
       <div className="text-[14px] font-medium leading-snug">{s.title || s.final_url}</div>
       <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-2">
         <Badge>{s.tier.replace(/_/g, " ")}</Badge><span>{s.site}</span>
+        {s.flags && <Badge className="bg-critical-soft text-critical" title={`Guardrail: ${s.flags}`}>injection removed</Badge>}
         {s.published && <span>· published {s.published.slice(0, 10)}</span>}
         {s.ref ? <span>· cited as [{s.ref}]</span> : null}
         <span>· archived {s.fetched_at.slice(0, 10)}</span>

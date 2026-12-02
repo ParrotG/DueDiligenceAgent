@@ -31,7 +31,7 @@ RESPONSE_SCHEMAS: dict[str, dict[str, Any]] = {
     "confirm_scope": {
         "type": "object", "required": ["action"],
         "properties": {"action": {"enum": ACTIONS["confirm_scope"]}, "text": _TEXT, "notes": _TEXT,
-                       "purpose": _TEXT,
+                       "purpose": _TEXT, "depth": _TEXT, "token_budget": {"type": "integer", "minimum": 0},
                        "questions": {"type": "array", "items": {"type": "object", "properties": {
                            "question": _TEXT, "why": _TEXT}}, "description": "Selected / edited questions"}},
     },
@@ -79,7 +79,21 @@ def case_summary(services, runs, case: dict[str, Any]) -> dict[str, Any]:
         "report_status": latest[3] if latest else None,
         "archived": bool(meta.get("archived")),
         "options": meta.get("options") or {},
+        "budget": _budget(services, case_id),
+        "refusal": meta.get("refusal"),
     }
+
+
+def _budget(services, case_id: str) -> dict[str, Any]:
+    from ..workflow.budget import budget_state
+
+    b = budget_state(services, case_id)
+    wf = services.workflow_for(case_id)
+    return {"used": b.used, "budget": b.budget, "phase": b.phase, "wrap_up_requested": b.requested,
+            "depth": (services.store.get_meta(case_id).get("options") or {}).get("depth") or wf.depth,
+            "estimate": wf.estimate_tokens((services.store.get_meta(case_id).get("options") or {}).get("depth")
+                                           or wf.depth),
+            "stopped_by": services.store.get_meta(case_id).get("stopped_by")}
 
 
 def case_state(services, runs, case_id: str) -> dict[str, Any]:

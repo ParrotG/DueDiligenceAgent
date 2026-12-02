@@ -169,6 +169,12 @@ async def spawn_research(ctx: RunContextWrapper[AgentContext], question: str, gu
     store = c.services.store
     if not question.strip():
         return "A question is required."
+    from ..workflow.budget import budget_state
+
+    if (b := budget_state(c.services, c.case_id)).phase != "ok":
+        return ("Not dispatched: " + ("the user asked to wrap up." if b.requested else
+                f"the token budget is nearly used up ({b.used:,} of {b.budget:,}).")
+                + " Settle your answers from the evidence you have and finish.")
     active = store.list_tasks(c.case_id, status=ACTIVE_TASKS)
     norm = " ".join(question.lower().split())
     for t in active:

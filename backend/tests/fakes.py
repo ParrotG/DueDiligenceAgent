@@ -157,7 +157,7 @@ class FakeModel(Model):
             "You are a research agent": "researcher", "You are the reviewer": "reviewer",
             "revision editor": "editor", "You are the report writer": "synthesizer",
             "report illustrator": "illustrator", "case assistant of DiligenceBrief": "copilot",
-            "You are the memory curator": "curator",
+            "You are the memory curator": "curator", "You are the request guardrail": "guardrail",
         }
         for marker, role in markers.items():
             if marker in (instructions or ""):
@@ -327,7 +327,10 @@ class FakeModel(Model):
             wish = instructions.strip().splitlines()[0].strip()
             return self._call("note_lesson", {"kind": "preference", "text": f"Follow the reviewer's wish: {wish}",
                                               "why": "asked in a revision", "roles": ["synthesizer", "editor"],
-                                              "applies_to": "any_case", "user_quote": wish})
+                                              "applies_to": "any_case", "user_quote": wish,
+                                              "example_before": "Acme shows elevated risk because of disclosed "
+                                                                "issues, an unclear owner and falling revenue.",
+                                              "example_after": "Elevated risk: disclosed issues [1]."})
         if "REWRITE" in instructions:
             return self._final({"route": "rewrite", "reason": "restructure requested", "edits": [],
                                 "unresolved": [], "summary": ""})
@@ -366,6 +369,17 @@ class FakeModel(Model):
         return self._final({"figures": chosen, "notes": "ok"})
 
 
+    def _guardrail(self, text, outs):
+        """Request classifier: personal-life requests and non-investigation tasks are refused."""
+        low = text.lower()
+        if any(w in low for w in ("neighbour", "girlfriend", "boyfriend", "my landlord")):
+            return self._final({"category": "private_individual", "decision": "refuse",
+                                "reason": "This concerns a private person, not an organisation."})
+        if any(w in low for w in ("poem", "homework", "recipe")):
+            return self._final({"category": "off_topic", "decision": "allow",  # the code enforces the refusal
+                                "reason": "DiligenceBrief investigates organisations; ask about a company."})
+        return self._final({"category": "organisation_due_diligence", "decision": "allow", "reason": ""})
+
     def _curator(self, text, outs):
         """File every nomination: SKIP in the text -> skip; a nomination repeating an existing lesson's
         text -> update; otherwise add (global when meant for any case; explicit when the user said
@@ -395,3 +409,33 @@ class FakeProvider(ModelProvider):
 
     def get_model(self, model_name: str | None) -> Model:
         return self.model
+
+
+SYNONYMS = {"income": "revenue", "sales": "revenue", "turnover": "revenue", "lawsuit": "litigation",
+            "sued": "litigation", "writ": "litigation", "auditor": "audit", "auditors": "audit", "kpmg": "audit"}
+
+
+class FakeEmbedder:
+    """Deterministic stand-in for an embedding model: hashed bag of (normalised) words."""
+
+    model = "fake-embedding"
+
+    def __init__(self, dims: int = 512):
+        self.dims = dims
+        self.calls = 0
+
+    async def embed(self, texts, *, case_id=None):
+        import hashlib
+
+        import numpy as np
+
+        self.calls += 1
+        out = []
+        for t in texts:
+            v = np.zeros(self.dims, dtype=np.float32)
+            for w in re.findall(r"[a-z]+", t.lower()):
+                w = SYNONYMS.get(w, w)
+                if len(w) > 3:
+                    v[int(hashlib.md5(w.encode()).hexdigest(), 16) % self.dims] += 1.0
+            out.append(v.tolist())
+        return out

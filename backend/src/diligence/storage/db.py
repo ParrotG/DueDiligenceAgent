@@ -10,7 +10,9 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+# Columns added after a table was first created: (table, column, definition).
+ADDED_COLUMNS = [("sources", "flags", "TEXT NOT NULL DEFAULT ''")]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -74,6 +76,7 @@ CREATE TABLE IF NOT EXISTS sources (
     pages        INTEGER NOT NULL DEFAULT 0,
     links        INTEGER NOT NULL DEFAULT 0,
     added_by     TEXT NOT NULL DEFAULT '',
+    flags        TEXT NOT NULL DEFAULT '',     -- guardrail findings, e.g. "injection"
     PRIMARY KEY (case_id, id)
 );
 CREATE INDEX IF NOT EXISTS ix_sources_url ON sources(case_id, url);
@@ -81,6 +84,39 @@ CREATE INDEX IF NOT EXISTS ix_sources_hash ON sources(case_id, content_hash);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS source_fts USING fts5(
     case_id UNINDEXED, source_id UNINDEXED, title, content,
+    tokenize = 'porter unicode61'
+);
+
+-- Web searches run in a case (shared query cache: agents do not repeat each other's searches).
+CREATE TABLE IF NOT EXISTS search_log (
+    case_id   TEXT NOT NULL,
+    query     TEXT NOT NULL,              -- normalised query + flags
+    agent     TEXT NOT NULL DEFAULT '',
+    results   TEXT NOT NULL,
+    ts        TEXT NOT NULL,
+    PRIMARY KEY (case_id, query)
+);
+
+-- Retrieval chunks of archived sources (ask_library): position, page and embedding vector.
+CREATE TABLE IF NOT EXISTS chunks (
+    case_id    TEXT NOT NULL,
+    source_id  TEXT NOT NULL,
+    idx        INTEGER NOT NULL,
+    start      INTEGER NOT NULL,
+    end        INTEGER NOT NULL,
+    page       INTEGER NOT NULL DEFAULT 0,
+    embedding  BLOB,                           -- float32 vector (NULL = not embedded)
+    PRIMARY KEY (case_id, source_id, idx)
+);
+CREATE TABLE IF NOT EXISTS chunk_index (       -- sources whose chunks are complete
+    case_id    TEXT NOT NULL,
+    source_id  TEXT NOT NULL,
+    chunks     INTEGER NOT NULL,
+    model      TEXT NOT NULL DEFAULT '',       -- embedding model ('' = BM25 only)
+    PRIMARY KEY (case_id, source_id)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
+    case_id UNINDEXED, source_id UNINDEXED, idx UNINDEXED, content,
     tokenize = 'porter unicode61'
 );
 
@@ -271,6 +307,10 @@ class Database:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
+        for table, column, definition in ADDED_COLUMNS:
+            have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if column not in have:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         self.conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),

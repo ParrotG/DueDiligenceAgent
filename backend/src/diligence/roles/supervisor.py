@@ -15,6 +15,7 @@ from ..schemas import SupervisorTurn
 from .board import SUPERVISOR_BOARD_TOOLS, board_digest
 from .context import AgentContext
 from .memory_tools import note_lesson
+from .examples import examples_for
 from .prompts import SUPERVISOR, build_instructions
 from .runner import run_agent
 from .tools import READ_TOOLS
@@ -23,7 +24,7 @@ from .tools import READ_TOOLS
 def build_supervisor_agent(settings) -> Agent[AgentContext]:
     return Agent[AgentContext](
         name="supervisor",
-        instructions=build_instructions(SUPERVISOR),
+        instructions=build_instructions(SUPERVISOR, extra=examples_for("supervisor", settings)),
         model=settings.llm.model_for("supervisor"),
         model_settings=model_settings(settings, "supervisor"),
         tools=list(SUPERVISOR_BOARD_TOOLS) + list(READ_TOOLS) + [note_lesson],
@@ -33,7 +34,9 @@ def build_supervisor_agent(settings) -> Agent[AgentContext]:
 
 def supervisor_input(services, case_id: str, round_no: int, news: list[str], plan: str) -> str:
     store = services.store
-    wf = services.settings.workflow
+    from ..workflow.budget import budget_line
+
+    wf = services.workflow_for(case_id)
     tasks = store.list_tasks(case_id)
     running = sum(t["status"] == "running" for t in tasks)
     pending = sum(t["status"] == "pending" for t in tasks)
@@ -45,7 +48,7 @@ def supervisor_input(services, case_id: str, round_no: int, news: list[str], pla
         "## Limits\n"
         f"Research slots: {wf.max_parallel_research} in parallel (running {running}, queued {pending}). "
         f"Reference number of research tasks for a case: about {wf.max_research_tasks} (created so far: {len(tasks)}). "
-        f"Round {round_no} of at most {wf.supervisor_max_rounds}."
+        f"Round {round_no} of at most {wf.supervisor_max_rounds}." + budget_line(services, case_id)
     )
     return "\n\n".join(parts)
 
@@ -55,4 +58,4 @@ async def run_supervisor_round(services, case_id: str, round_no: int, news: list
                                 task_id=f"R{round_no}")
     agent = build_supervisor_agent(services.settings)
     return await run_agent(ctx, agent, supervisor_input(services, case_id, round_no, news, plan),
-                           max_turns=services.settings.workflow.supervisor_max_turns)
+                           max_turns=services.workflow_for(case_id).supervisor_max_turns)

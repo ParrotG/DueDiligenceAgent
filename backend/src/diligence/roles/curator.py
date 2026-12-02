@@ -101,6 +101,8 @@ def curator_input(services, case_id: str, notes: list[LessonNote]) -> str:
         lines.append(f"- Nomination {n.id} from {n.by}: {n.kind}, suggested for {', '.join(n.roles) or '-'}, "
                      f"{'any case' if n.applies_to == 'any_case' else 'this case'}\n  Text: {n.text}\n  Why: {n.why}"
                      + (f"\n  User quote: \"{n.user_quote}\"" if n.user_quote else "")
+                     + (f"\n  Worked example (kept with the lesson): \"{n.example_before[:200]}\" -> "
+                        f"\"{n.example_after[:200]}\"" if n.example_after else "")
                      + (f"\n  The user's message: \"{n.user_context[:600]}\"" if n.user_context else ""))
     parts.append("## Nominations\n" + "\n".join(lines))
     roles = {r for n in notes for r in n.roles}

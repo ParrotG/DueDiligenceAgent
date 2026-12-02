@@ -1,5 +1,6 @@
 import type {
-  Annotation, AnnotationKind, Board, CaseEvent, CaseScope, CaseState, CaseSummary, ChatTurn, DiffResult, Figure,
+  Annotation, AnnotationKind, Board, CaseEvent, CaseScope, CaseState, CaseSummary, ChatTurn, DepthPresets, DiffResult,
+  Figure,
   Lesson, LessonNote, PendingInterrupt, Reference, ReportVersion, SettingsView, Source, SystemCheck, TaskRow, Usage,
   UserQuestion,
 } from "./types";
@@ -31,12 +32,18 @@ const c = (id: string) => `/api/cases/${encodeURIComponent(id)}`;
 
 export const api = {
   cases: (archived = false) => req<CaseSummary[]>("GET", `/api/cases?archived=${archived}`),
-  createCase: (request: string, auto: boolean) => req<CaseSummary>("POST", "/api/cases", { request, auto }),
+  createCase: (request: string, auto: boolean, depth?: string, token_budget?: number) =>
+    req<CaseSummary>("POST", "/api/cases", { request, auto, depth, token_budget }),
+  depths: () => req<DepthPresets>("GET", "/api/depths"),
   caseState: (id: string) => req<CaseState>("GET", c(id)),
-  patchCase: (id: string, body: { title?: string; archived?: boolean; auto?: boolean }) =>
+  patchCase: (id: string, body: { title?: string; archived?: boolean; auto?: boolean; depth?: string;
+                                   token_budget?: number }) =>
     req<CaseSummary>("PATCH", c(id), body),
   deleteCase: (id: string) => req<void>("DELETE", c(id)),
-  control: (id: string, action: "start" | "pause" | "cancel" | "retry_tasks") => req<CaseState>("POST", `${c(id)}/control`, { action }),
+  control: (id: string, action: "start" | "pause" | "cancel" | "retry_tasks" | "wrap_up") =>
+    req<CaseState>("POST", `${c(id)}/control`, { action }),
+  supervisorNote: (id: string, text: string) => req<{ ok: boolean }>("POST", `${c(id)}/supervisor_note`, { text }),
+  closeTask: (id: string, taskId: string) => req<{ ok: boolean }>("POST", `${c(id)}/tasks/${taskId}/close`),
   events: (id: string, after = 0) => req<CaseEvent[]>("GET", `${c(id)}/events?after=${after}&limit=5000`),
   interrupt: (id: string) => req<PendingInterrupt | null>("GET", `${c(id)}/interrupt`),
   usage: (id: string) => req<Usage>("GET", `${c(id)}/usage`),
@@ -78,9 +85,10 @@ export const api = {
   lessonNotes: (caseId?: string) =>
     req<LessonNote[]>("GET", `/api/memory/notes${caseId ? `?case_id=${encodeURIComponent(caseId)}` : ""}`),
   addLesson: (body: { text: string; kind: string; roles: string[]; scope: string; case_id?: string | null;
-                      when?: string; why?: string }) => req<Lesson>("POST", "/api/memory", body),
+                      when?: string; why?: string; example_before?: string; example_after?: string }) =>
+    req<Lesson>("POST", "/api/memory", body),
   patchLesson: (lid: string, body: Partial<Pick<Lesson, "text" | "kind" | "roles" | "scope" | "case_id" | "when" |
-                                                       "why" | "status">>) =>
+                                                       "why" | "status" | "example_before" | "example_after">>) =>
     req<Lesson>("PATCH", `/api/memory/${lid}`, body),
   decideLesson: (lid: string, approve: boolean) => req<Lesson>("POST", `/api/memory/${lid}/decision`, { approve }),
   deleteLesson: (lid: string) => req<{ ok: boolean }>("DELETE", `/api/memory/${lid}`),

@@ -10,7 +10,10 @@ Responsibilities:
   and resume a run interrupted by a connection error from its accumulated history;
 * graceful degradation: when an agent hits ``max_turns`` it gets one extra,
   tool-less turn to produce its structured output from what it has gathered;
-* retry once on malformed model output.
+* retry once on malformed model output;
+* context compaction (``call_model_input_filter``): long tool outputs that are no longer among the
+  newest ones are cut to a stub before each model call, so long research runs do not re-send every
+  page they have read (the history itself is untouched; the agent can re-read a source).
 """
 
 from __future__ import annotations
@@ -35,10 +38,12 @@ from ag_ui.core import (
 from ag_ui_openai_agents import AGUITranslator
 
 from agents import Agent, RunConfig, RunContextWrapper, RunHooks, Runner, Tool
+from agents.run_config import CallModelData, ModelInputData
 from pydantic import BaseModel, ValidationError
 from agents.exceptions import ModelBehaviorError
 from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult
 
+from ..llm import describe_error
 from .context import AgentContext
 
 FINALIZE_MESSAGE = (
@@ -55,6 +60,48 @@ SALVAGE_MESSAGE = (
     "read_pdf_pages to copy exact text). Then return the final output, citing only recorded "
     "references [n]; list what remains unresolved as open issues."
 )
+
+
+COMPACT_NOTE = "[older tool output compacted: {n} characters omitted to save context; call the tool again if you need the text]"
+
+
+def _item_dict(item: Any) -> dict:
+    return item if isinstance(item, dict) else (item.model_dump() if hasattr(item, "model_dump") else {})
+
+
+def compact_history(items: list, keep: int, min_chars: int, head: int = 300) -> tuple[list, int]:
+    """Cut long tool outputs older than the newest ``keep`` ones. Returns (items, characters saved)."""
+    if keep <= 0:
+        return items, 0
+    outputs = [i for i, it in enumerate(items) if _item_dict(it).get("type") == "function_call_output"]
+    old = set(outputs[:-keep])
+    if not old:
+        return items, 0
+    saved = 0
+    out = []
+    for i, it in enumerate(items):
+        if i in old:
+            d = _item_dict(it)
+            text = d.get("output")
+            if isinstance(text, str) and len(text) > min_chars and "[older tool output compacted" not in text:
+                stub = text[:head].rstrip() + " …\n" + COMPACT_NOTE.format(n=len(text) - head)
+                saved += len(text) - len(stub)
+                it = {**d, "output": stub}
+        out.append(it)
+    return out, saved
+
+
+def _compaction_filter(settings):
+    keep, min_chars = settings.llm.compact_keep_outputs, settings.llm.compact_min_chars
+
+    def apply(data: CallModelData) -> ModelInputData:
+        items, saved = compact_history(list(data.model_data.input), keep, min_chars)
+        ctx = data.context
+        if saved and isinstance(ctx, AgentContext):
+            ctx.scratch["compacted_chars"] = max(ctx.scratch.get("compacted_chars", 0), saved)
+        return ModelInputData(input=items, instructions=data.model_data.instructions)
+
+    return apply
 
 
 class ToolEventHooks(RunHooks[AgentContext]):
@@ -164,6 +211,7 @@ async def run_agent(
         group_id=ctx.case_id or None,
         trace_metadata={"case_id": ctx.case_id or "", "role": ctx.role, "task_id": ctx.task_id or ""},
         sandbox=sandbox_config,
+        call_model_input_filter=_compaction_filter(settings) if settings.llm.compact_keep_outputs > 0 else None,
         **({"model_provider": ctx.services.model_provider} if ctx.services.model_provider else {}),
     )
 
@@ -217,9 +265,13 @@ async def run_agent(
                                  on_max_turns=on_max_turns, session=session, output_model=output_model,
                                  model_name=model_name)
     except BaseException as exc:
-        _publish(ctx, SubagentErrorEvent(subagent_run_id=subagent_id, message=f"{type(exc).__name__}: {exc}"[:500]))
+        _publish(ctx, SubagentErrorEvent(subagent_run_id=subagent_id, message=describe_error(exc)[:500]))
         raise
     _publish(ctx, SubagentFinishedEvent(subagent_run_id=subagent_id, result=_summary(output)))
+    if ctx.scratch.get("compacted_chars"):
+        ctx.emit("compaction", f"{ctx.agent_label}: context compaction kept up to "
+                               f"{ctx.scratch['compacted_chars']:,} characters of old tool output out of each request",
+                 {"saved_chars": ctx.scratch["compacted_chars"]})
     return output
 
 
@@ -260,11 +312,11 @@ async def _attempts(ctx, subagent_id, agent, input, *, max_turns, run_config, on
             partial = getattr(exc, "partial_result", None)
             run_data = getattr(exc, "run_data", None)
             wrapper = partial.context_wrapper if partial is not None else (run_data.context_wrapper if run_data else None)
-            _record(ctx, model_name, wrapper, t0, False, f"{type(exc).__name__}: {exc}"[:500])
+            _record(ctx, model_name, wrapper, t0, False, describe_error(exc)[:500])
             if resumes > 0 and partial is not None and is_transient(exc):
                 resumes -= 1
                 done = len(partial.new_items)
-                ctx.emit("warning", f"{ctx.agent_label}: {type(exc).__name__}: {exc}; resuming after "
+                ctx.emit("warning", f"{ctx.agent_label}: {describe_error(exc)}; resuming after "
                                     f"{done} completed step(s)")
                 # A fresh clone: sandbox agents refuse reuse while the failed run may still hold them.
                 run_agent_obj = agent.clone()

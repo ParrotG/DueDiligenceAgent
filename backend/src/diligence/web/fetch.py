@@ -53,6 +53,7 @@ class FetchedDocument:
     links: list[dict] = field(default_factory=list)   # [{"url", "text"}] in page order
     pages: int = 0                                     # PDF page count
     pdf: bytes | None = field(default=None, repr=False)
+    hidden_removed: int = 0                            # hidden HTML elements dropped (injection firewall)
 
     @property
     def content_hash(self) -> str:
@@ -69,8 +70,9 @@ class FetchError(RuntimeError):
 
 
 class Fetcher:
-    def __init__(self, settings: FetchSettings, cache_dir: Path | None = None):
+    def __init__(self, settings: FetchSettings, cache_dir: Path | None = None, *, strip_hidden: bool = True):
         self.settings = settings
+        self.strip_hidden = strip_hidden    # drop hidden HTML before extraction (injection firewall)
         self.cache_dir = cache_dir
         if cache_dir:
             cache_dir.mkdir(parents=True, exist_ok=True)
@@ -328,6 +330,11 @@ class Fetcher:
             # error page, empty body or not HTML: nothing to extract (and trafilatura would only
             # log parser errors); the caller retries rendered or reports the failure.
             return self._make_doc(url, final_url, status, "", "", None, None, method, ctype)
+        hidden = 0
+        if self.strip_hidden:
+            from ..safety.injection import strip_hidden_html
+
+            html, hidden = strip_hidden_html(html)
         extracted = trafilatura.bare_extraction(
             html,
             url=final_url,
@@ -352,6 +359,7 @@ class Fetcher:
             text = trafilatura.html2txt(html) or ""
         doc = self._make_doc(url, final_url, status, title, text, published, author, method, ctype, site)
         doc.links = extract_links(html, final_url, self.settings.max_links)
+        doc.hidden_removed = hidden
         return doc
 
     def _from_pdf(self, url: str, final_url: str, status: int, body: bytes) -> FetchedDocument:

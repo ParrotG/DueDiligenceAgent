@@ -140,7 +140,8 @@ const KIND_STYLE: Record<string, string> = {
   task_done: "bg-good-soft text-[#08791a]", reference: "bg-good-soft text-[#08791a]",
   supervisor: "bg-accent text-white", progress: "bg-accent-soft text-accent", board: "bg-accent-soft text-accent",
   user_question: "bg-warning-soft text-[#8a6100]", reference_rejected: "bg-warning-soft text-[#8a6100]",
-  memory: "bg-[#efe7fb] text-[#6b3fb3]",
+  memory: "bg-[#efe7fb] text-[#6b3fb3]", guardrail: "bg-critical-soft text-critical",
+  compaction: "bg-line-2 text-ink-2", task_closed: "bg-line-2 text-ink-2",
 };
 
 function EventLog({ events }: { events: CaseEvent[] }) {

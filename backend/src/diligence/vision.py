@@ -1,12 +1,7 @@
 """Image understanding through a generic multimodal-model interface.
 
-Two transports, one interface (:class:`VisionService`):
-
-* ``chat_completions`` (default): OpenAI-compatible ``/chat/completions`` with ``image_url``
-  content parts (base64 data URLs). Works with DeepSeek, OpenAI, Gemini's OpenAI endpoint,
-  Qwen-VL, vLLM, ...
-* ``litellm``: LiteLLM's provider-native APIs (e.g. ``gemini/gemini-2.5-flash`` -> Gemini
-  ``generateContent`` with inline image data).
+Transport: OpenAI-compatible ``/chat/completions`` with ``image_url`` content parts (base64
+data URLs). Works with OpenAI, Gemini's OpenAI endpoint, Qwen-VL, vLLM, ...
 
 How agents use it is decided by ``[llm.vision] mode`` (see :class:`~diligence.config.VisionSettings`):
 ``tool`` runs a separate review request and returns text; ``native`` hands the image to the
@@ -115,29 +110,6 @@ class OpenAICompatibleVision:
         return text, usage
 
 
-class LitellmVision:
-    transport = "litellm"
-
-    def __init__(self, *, model: str, api_key: str, base_url: str, timeout: float, detail: str):
-        self.model = model
-        self.api_key = api_key
-        self.base_url = base_url or None
-        self.timeout = timeout
-        self.detail = detail
-
-    async def complete(self, system: str, prompt: str, images: list[PreparedImage]) -> tuple[str, dict]:
-        import litellm
-
-        resp = await litellm.acompletion(
-            model=self.model, messages=_messages(system, prompt, images, self.detail),
-            api_key=self.api_key, api_base=self.base_url, timeout=self.timeout,
-        )
-        text = (resp.choices[0].message.content or "").strip()
-        u = getattr(resp, "usage", None)
-        usage = {"input": getattr(u, "prompt_tokens", 0) or 0, "output": getattr(u, "completion_tokens", 0) or 0}
-        return text, usage
-
-
 class VisionService:
     """Facade used by tools and the publisher."""
 
@@ -165,8 +137,10 @@ class VisionService:
         try:
             text, usage = await self.backend.complete(system, prompt, prepared)
         except Exception as exc:
-            self._record(case_id, purpose, {}, t0, ok=False, error=f"{type(exc).__name__}: {exc}"[:500])
-            raise VisionError(f"vision request failed: {type(exc).__name__}: {exc}") from exc
+            from .llm import describe_error
+
+            self._record(case_id, purpose, {}, t0, ok=False, error=describe_error(exc)[:500])
+            raise VisionError(f"vision request failed: {describe_error(exc)}") from exc
         self._record(case_id, purpose, usage, t0, ok=True)
         return text
 
@@ -221,20 +195,16 @@ def build_vision(settings: Settings, store: Any = None) -> VisionService | None:
     mode = effective_mode(settings)
     if mode == "off":
         return None
-    api = v.api or ("litellm" if settings.llm.api == "litellm" else "chat_completions")
     model = v.model or settings.llm.model
     base_url = v.base_url or settings.llm.base_url
     key = settings.resolved_vision_key()
     if not key:
         return None
     common = dict(model=model, api_key=key, base_url=base_url, timeout=v.timeout_s, detail=v.detail)
-    if api == "litellm":
-        backend = LitellmVision(**common)
-    else:
-        same_endpoint = not v.base_url or v.base_url == settings.llm.base_url
-        backend = OpenAICompatibleVision(**common, extra_body=dict(settings.llm.extra_body) if same_endpoint else None)
+    same_endpoint = not v.base_url or v.base_url == settings.llm.base_url
+    backend = OpenAICompatibleVision(**common, extra_body=dict(settings.llm.extra_body) if same_endpoint else None)
     if v.mode == "native" and mode == "tool":
-        log.warning("vision mode 'native' needs llm.api responses/litellm; using 'tool' mode")
+        log.warning("vision mode 'native' needs llm.api = responses; using 'tool' mode")
     return VisionService(settings, backend, mode=mode, store=store)
 
 

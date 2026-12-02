@@ -1,7 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { useUi } from "@/lib/store";
+import { DepthPicker, type DepthValue } from "./DepthPicker";
 import { Button, Dialog, ErrorNote, Switch, Textarea } from "./ui";
 
 const EXAMPLES = [
@@ -17,9 +18,14 @@ export function NewCaseDialog() {
   const qc = useQueryClient();
   const [request, setRequest] = useState("");
   const [auto, setAuto] = useState(false);
+  const defaults = useQuery({ queryKey: ["depths"], queryFn: api.depths, staleTime: 60_000 });
+  const [depth, setDepth] = useState<DepthValue | null>(null);
+  useEffect(() => {
+    if (!depth && defaults.data) setDepth({ depth: defaults.data.default, budget: defaults.data.token_budget });
+  }, [defaults.data, depth]);
 
   const create = useMutation({
-    mutationFn: () => api.createCase(request.trim(), auto),
+    mutationFn: () => api.createCase(request.trim(), auto, depth?.depth, depth?.budget),
     onSuccess: (c) => {
       qc.invalidateQueries({ queryKey: ["cases"] });
       setCase(c.id);
@@ -50,6 +56,7 @@ export function NewCaseDialog() {
             </button>
           ))}
         </div>
+        {depth && <DepthPicker value={depth} onChange={setDepth} />}
         <label className="flex items-start gap-3 rounded-md border border-line-2 bg-canvas px-3 py-2.5">
           <Switch checked={auto} onChange={setAuto} label="Run without checkpoints" />
           <span className="text-[12.5px]">

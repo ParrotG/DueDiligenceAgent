@@ -19,6 +19,8 @@ async def note_lesson(
     roles: list[str],
     applies_to: Literal["this_case", "any_case"],
     user_quote: str = "",
+    example_before: str = "",
+    example_after: str = "",
 ) -> str:
     """Nominate something future work should do differently. The memory curator reviews it and the user sees it.
 
@@ -36,6 +38,10 @@ async def note_lesson(
             illustrator, copilot.
         applies_to: this_case = only this investigation; any_case = still true for a different subject.
         user_quote: The user's own words, verbatim, when the user asked for this ("" otherwise).
+        example_before: Optional worked example: a short text as it was before (e.g. the paragraph the user
+            criticised) ...
+        example_after: ... and as it should be (e.g. the user's rewrite or your corrected version). Agents see
+            the pair as an example of the lesson.
     """
     c = ctx.context
     memory = getattr(c.services, "memory", None)
@@ -48,5 +54,6 @@ async def note_lesson(
         return "Empty lesson; nothing noted."
     c.scratch["lesson_notes"] = used + 1
     note = memory.nominate(LessonNote(case_id=c.case_id, by=c.agent_label, kind=kind, text=text, why=why,
-                                      roles=roles, applies_to=applies_to, user_quote=user_quote))
+                                      roles=roles, applies_to=applies_to, user_quote=user_quote,
+                                      example_before=example_before, example_after=example_after))
     return f"Noted (nomination {note.id}); the memory curator will review it. Continue your work."

@@ -46,6 +46,7 @@ export const STATUS_LABEL: Record<string, string> = {
   await_report_review: "Report review",
   done: "Complete",
   failed: "Failed",
+  refused: "Refused",
 };
 
 export const RISK_STYLE: Record<string, { label: string; cls: string }> = {

@@ -3,10 +3,6 @@
 Any OpenAI-compatible endpoint works: configure ``llm.base_url`` / ``llm.model``
 in ``config.toml`` and the key in ``.env.local`` (``DILIGENCE_LLM__API_KEY``).
 
-``llm.api = "litellm"`` routes every agent through LiteLLM instead, which speaks
-provider-native APIs (e.g. ``model = "gemini/gemini-2.5-flash"`` uses the Gemini
-API directly, including images in tool outputs).
-
 Tracing: the SDK's default exporter uploads traces to the OpenAI platform. We
 replace it with :class:`~diligence.observability.SqliteTraceProcessor` so traces
 stay local (and work with non-OpenAI endpoints).
@@ -14,11 +10,10 @@ stay local (and work with non-OpenAI endpoints).
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from agents import (
-    Model,
-    ModelProvider,
     ModelSettings,
     set_default_openai_api,
     set_default_openai_client,
@@ -35,26 +30,6 @@ _configured = False
 
 class LLMConfigError(RuntimeError):
     pass
-
-
-class LitellmKeyProvider(ModelProvider):
-    """Agents SDK model provider backed by LiteLLM, with our key / base URL."""
-
-    def __init__(self, api_key: str, base_url: str = ""):
-        self.api_key = api_key
-        self.base_url = base_url or None
-
-    def get_model(self, model_name: str | None) -> Model:
-        from agents.extensions.models.litellm_model import LitellmModel
-
-        return LitellmModel(model=model_name or "", base_url=self.base_url, api_key=self.api_key)
-
-
-def model_provider_for(settings: Settings) -> ModelProvider | None:
-    """Explicit model provider for the configured API flavour (None = SDK default client)."""
-    if settings.llm.api == "litellm":
-        return LitellmKeyProvider(settings.resolved_api_key(), settings.llm.base_url)
-    return None
 
 
 class _IndexedToolCallStream:
@@ -106,7 +81,7 @@ def fix_streamed_tool_call_indexes(client: AsyncOpenAI) -> AsyncOpenAI:
     return client
 
 
-def configure_llm(settings: Settings, trace_processors: list | None = None) -> AsyncOpenAI | None:
+def configure_llm(settings: Settings, trace_processors: list | None = None) -> AsyncOpenAI:
     """Configure the SDK-wide default client (idempotent)."""
     global _configured
     api_key = settings.resolved_api_key()
@@ -116,9 +91,6 @@ def configure_llm(settings: Settings, trace_processors: list | None = None) -> A
         )
     if trace_processors is not None:
         set_trace_processors(trace_processors)
-    if settings.llm.api == "litellm":
-        _configured = True
-        return None
     client = AsyncOpenAI(
         api_key=api_key,
         base_url=settings.llm.base_url or None,
@@ -130,6 +102,32 @@ def configure_llm(settings: Settings, trace_processors: list | None = None) -> A
     set_default_openai_api(settings.llm.api)
     _configured = True
     return client
+
+
+def describe_error(exc: BaseException) -> str:
+    """A readable one-line error, with the provider's own message for API errors.
+
+    Some providers (Gemini's OpenAI-compatible endpoint) return the error body as a JSON *list*,
+    so the OpenAI SDK's message is only "Error code: 400"; the reason (e.g. "Please pass a valid
+    API key") would be lost in the UI.
+    """
+    import openai
+
+    text = f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, openai.APIStatusError):
+        detail = ""
+        try:
+            body = exc.response.json()
+            if isinstance(body, list) and body:
+                body = body[0]
+            err = body.get("error", body) if isinstance(body, dict) else {}
+            detail = (err.get("message") or "") if isinstance(err, dict) else str(err)
+        except Exception:  # noqa: BLE001 - not JSON
+            detail = (exc.response.text or "")[:300]
+        text = f"{type(exc).__name__}: HTTP {exc.status_code} from the model provider" + (f": {detail}" if detail else "")
+        if exc.status_code in (400, 401, 403) and re.search(r"api.?key|credential|permission|unauthori", detail, re.I):
+            text += " (check DILIGENCE_LLM__API_KEY in .env.local, then restart the backend)"
+    return text
 
 
 TRANSIENT_STATUSES = (408, 409, 429, 500, 502, 503, 504)

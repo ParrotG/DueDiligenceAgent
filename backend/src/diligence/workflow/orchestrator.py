@@ -25,6 +25,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from agents.exceptions import InputGuardrailTripwireTriggered
+
 from ..render import render_report, render_scope
 from ..report.blocks import apply_edits, lint_report
 from ..report.citations import clean_citations
@@ -150,7 +152,10 @@ class Orchestrator:
         meta = self.store.get_meta(case_id)
         history = list(meta.get("clarify") or [])
         previous = self.store.latest_scope(case_id)
-        turn = await run_clarify(self.services, case_id, history, previous[1] if previous else None)
+        try:
+            turn = await run_clarify(self.services, case_id, history, previous[1] if previous else None)
+        except InputGuardrailTripwireTriggered as exc:
+            return self._refuse(case_id, exc.guardrail_result.output.output_info)
         text = turn.message.strip()
         if turn.questions_for_user:
             text += "\n" + "\n".join(f"- {q}" for q in turn.questions_for_user)
@@ -167,11 +172,26 @@ class Orchestrator:
         self._on_scope_response(case_id, {"action": "confirm"}, auto=True)
         return None
 
+    def _refuse(self, case_id: str, verdict) -> Outcome:
+        """The request guardrail refused the request: the case stops before any research."""
+        reason = getattr(verdict, "reason", "") or "The request is outside the scope of due diligence on organisations."
+        category = getattr(verdict, "category", "refused")
+        self.store.update_meta(case_id, refusal={"category": category, "reason": reason})
+        self.store.set_status(case_id, S.REFUSED)
+        self._emit(case_id, "guardrail", f"request refused ({category}): {reason}", stage="clarifying",
+                   data={"guardrail": "request", "category": category, "reason": reason})
+        return Outcome(case_id, S.REFUSED, message=f"request refused: {reason}")
+
     def _scope_payload(self, case_id: str) -> dict[str, Any]:
         version, scope, _ = self.store.latest_scope(case_id)
         meta = self.store.get_meta(case_id)
+        wf, options = self.services.settings.workflow, meta.get("options") or {}
         return {"version": version, "scope": scope.model_dump(), "markdown": render_scope(scope),
-                "conversation": meta.get("clarify") or []}
+                "conversation": meta.get("clarify") or [],
+                # investigation depth and budget, chosen with the scope (estimates help the choice)
+                "depth": options.get("depth") or wf.depth,
+                "token_budget": options.get("token_budget", wf.token_budget),
+                "depths": {name: wf.estimate_tokens(name) for name in wf.presets}}
 
     def _on_scope_response(self, case_id: str, response: dict[str, Any], auto: bool = False) -> None:
         action = response.get("action")
@@ -203,6 +223,13 @@ class Orchestrator:
             scope.purpose = str(response["purpose"]).strip()
         if not scope.questions:
             raise ValueError("select at least one question")
+        if response.get("depth") is not None or response.get("token_budget") is not None:
+            options = dict(self.store.get_meta(case_id).get("options") or {})
+            if response.get("depth") in self.services.settings.workflow.presets:
+                options["depth"] = response["depth"]
+            if response.get("token_budget") is not None:
+                options["token_budget"] = max(0, int(response["token_budget"]))
+            self.store.update_meta(case_id, options=options)
         version = self.store.save_scope(case_id, scope, confirmed=True)
         for q in scope.questions:
             qid = self.store.new_board_id(case_id, "question")
@@ -245,6 +272,7 @@ class Orchestrator:
         fixed = await fix_rendering(self.services, case_id, report, figures, language=self.wf.report_language,
                                     emit=lambda k, m: self._emit(case_id, k, m, stage="synthesizing"))
         report = fixed.report
+        self._output_guardrails(case_id, report)
         for fig in figures:
             if fig.id in fixed.dropped_figures or fig.id in fixed.captions:
                 fig = fig.model_copy(update={"caption": fixed.captions.get(fig.id, fig.caption),
@@ -295,6 +323,7 @@ class Orchestrator:
                                     edit_problems=result.problems,
                                     emit=lambda k, m: self._emit(case_id, k, m, stage="synthesizing"))
         result.report = fixed.report
+        self._output_guardrails(case_id, result.report)
         result.captions.update(fixed.captions)
         result.dropped_figures |= fixed.dropped_figures
         result.applied += fixed.applied
@@ -326,6 +355,13 @@ class Orchestrator:
             self._emit(case_id, "warning", "not handled by the edit: " + "; ".join(
                 f"{u.annotation_id}: {u.reason}" for u in plan.unresolved)[:600], stage="synthesizing")
         return True
+
+    def _output_guardrails(self, case_id: str, report) -> None:
+        """Redact personal data from the report and check that its findings rest on references."""
+        from ..safety import output_guardrails
+
+        output_guardrails(self.services, case_id, report,
+                          emit=lambda k, m, d=None: self._emit(case_id, k, m, stage="synthesizing", data=d))
 
     async def _illustrate(self, case_id: str) -> None:
         """Figure-only revision of the latest report version."""

@@ -1,0 +1,292 @@
+[
+ {
+  "case": "c20261201-825328",
+  "title": "Hyflux Ltd",
+  "status": "done",
+  "evidence": {
+   "sources": 106,
+   "references": 76,
+   "excerpts": 365,
+   "verified_quotes": 304,
+   "quote_rejections": 1,
+   "quote_acceptance_rate": 0.997,
+   "references_by_tier": {
+    "other": 29,
+    "major_media": 31,
+    "official": 16
+   },
+   "primary_share": 0.382,
+   "sources_flagged_injection": []
+  },
+  "reasoning": {
+   "questions": 4,
+   "questions_answered": 4,
+   "questions_unverifiable": 0,
+   "claims": 9,
+   "claims_by_status": {
+    "supported": 9
+   },
+   "claims_with_support": 9,
+   "review_comments": 11,
+   "blocking_comments": 6,
+   "research_tasks": 10,
+   "tasks_by_status": {
+    "done": 10
+   }
+  },
+  "report": {
+   "version": 1,
+   "overall_risk": "high",
+   "sections": 5,
+   "key_risks": 5,
+   "key_risks_with_refs": 5,
+   "paragraph_citation_coverage": 0.917,
+   "distinct_refs_cited": 67,
+   "information_gaps": 6
+  },
+  "cost": {
+   "total_tokens": 28915977,
+   "by_agent": {
+    "clarify": 67143,
+    "illustrator": 1278892,
+    "researcher": 24201719,
+    "reviewer": 625698,
+    "supervisor": 1935386,
+    "synthesizer": 789322,
+    "vision": 17817
+   },
+   "first_event": "2026-12-01T17:03:35+00:00",
+   "last_event": "2026-12-01T18:16:27+00:00"
+  }
+ },
+ {
+  "case": "c20261201-376803",
+  "title": "Hyflux Ltd",
+  "status": "investigating",
+  "evidence": {
+   "sources": 27,
+   "references": 24,
+   "excerpts": 93,
+   "verified_quotes": 93,
+   "quote_rejections": 0,
+   "quote_acceptance_rate": 1.0,
+   "references_by_tier": {
+    "major_media": 11,
+    "other": 10,
+    "official": 2,
+    "reference": 1
+   },
+   "primary_share": 0.167,
+   "sources_flagged_injection": []
+  },
+  "reasoning": {
+   "questions": 4,
+   "questions_answered": 1,
+   "questions_unverifiable": 0,
+   "claims": 4,
+   "claims_by_status": {
+    "open": 1,
+    "supported": 3
+   },
+   "claims_with_support": 4,
+   "review_comments": 0,
+   "blocking_comments": 0,
+   "research_tasks": 5,
+   "tasks_by_status": {
+    "done": 1,
+    "pending": 4
+   }
+  },
+  "report": {},
+  "cost": {
+   "total_tokens": 889958,
+   "by_agent": {
+    "clarify": 0,
+    "researcher": 889958,
+    "supervisor": 0
+   },
+   "first_event": "2026-12-01T16:01:48+00:00",
+   "last_event": "2026-12-01T16:21:44+00:00"
+  }
+ },
+ {
+  "case": "c20261201-527de0",
+  "title": "Anthropic, PBC",
+  "status": "investigating",
+  "evidence": {
+   "sources": 42,
+   "references": 17,
+   "excerpts": 146,
+   "verified_quotes": 119,
+   "quote_rejections": 0,
+   "quote_acceptance_rate": 1.0,
+   "references_by_tier": {
+    "official": 3,
+    "other": 8,
+    "reference": 5,
+    "major_media": 1
+   },
+   "primary_share": 0.529,
+   "sources_flagged_injection": []
+  },
+  "reasoning": {
+   "questions": 6,
+   "questions_answered": 5,
+   "questions_unverifiable": 0,
+   "claims": 12,
+   "claims_by_status": {
+    "open": 2,
+    "supported": 9,
+    "weakened": 1
+   },
+   "claims_with_support": 12,
+   "review_comments": 8,
+   "blocking_comments": 2,
+   "research_tasks": 16,
+   "tasks_by_status": {
+    "cancelled": 3,
+    "done": 9,
+    "pending": 4
+   }
+  },
+  "report": {},
+  "cost": {
+   "total_tokens": 5388857,
+   "by_agent": {
+    "clarify": 0,
+    "curator": 0,
+    "researcher": 5387300,
+    "reviewer": 0,
+    "supervisor": 0,
+    "vision": 1557
+   },
+   "first_event": "2026-12-01T14:53:13+00:00",
+   "last_event": "2026-12-01T15:46:26+00:00"
+  }
+ },
+ {
+  "case": "c20261201-924bb5",
+  "title": "Luckin Coffee Inc. (瑞幸咖啡)",
+  "status": "await_report_review",
+  "evidence": {
+   "sources": 76,
+   "references": 34,
+   "excerpts": 183,
+   "verified_quotes": 178,
+   "quote_rejections": 0,
+   "quote_acceptance_rate": 1.0,
+   "references_by_tier": {
+    "reference": 4,
+    "major_media": 1,
+    "other": 25,
+    "official": 4
+   },
+   "primary_share": 0.853,
+   "sources_flagged_injection": []
+  },
+  "reasoning": {
+   "questions": 7,
+   "questions_answered": 7,
+   "questions_unverifiable": 0,
+   "claims": 18,
+   "claims_by_status": {
+    "supported": 18
+   },
+   "claims_with_support": 18,
+   "review_comments": 24,
+   "blocking_comments": 5,
+   "research_tasks": 10,
+   "tasks_by_status": {
+    "cancelled": 1,
+    "done": 9
+   }
+  },
+  "report": {
+   "version": 3,
+   "overall_risk": "elevated",
+   "sections": 7,
+   "key_risks": 6,
+   "key_risks_with_refs": 6,
+   "paragraph_citation_coverage": 0.706,
+   "distinct_refs_cited": 30,
+   "information_gaps": 10
+  },
+  "cost": {
+   "total_tokens": 19414497,
+   "by_agent": {
+    "clarify": 116547,
+    "editor": 41135,
+    "illustrator": 911490,
+    "researcher": 14416771,
+    "reviewer": 961373,
+    "supervisor": 2617723,
+    "synthesizer": 296409,
+    "vision": 53049
+   },
+   "first_event": "2026-12-01T07:16:42+00:00",
+   "last_event": "2026-12-01T08:51:45+00:00"
+  }
+ },
+ {
+  "case": "c20261201-670c22",
+  "title": "Hyflux Ltd",
+  "status": "done",
+  "evidence": {
+   "sources": 35,
+   "references": 23,
+   "excerpts": 104,
+   "verified_quotes": 104,
+   "quote_rejections": 0,
+   "quote_acceptance_rate": 1.0,
+   "references_by_tier": {
+    "other": 11,
+    "major_media": 9,
+    "official": 2,
+    "reference": 1
+   },
+   "primary_share": 0.304,
+   "sources_flagged_injection": []
+  },
+  "reasoning": {
+   "questions": 8,
+   "questions_answered": 1,
+   "questions_unverifiable": 0,
+   "claims": 3,
+   "claims_by_status": {
+    "open": 1,
+    "supported": 2
+   },
+   "claims_with_support": 3,
+   "review_comments": 0,
+   "blocking_comments": 0,
+   "research_tasks": 3,
+   "tasks_by_status": {
+    "done": 3
+   }
+  },
+  "report": {
+   "version": 1,
+   "overall_risk": "high",
+   "sections": 6,
+   "key_risks": 5,
+   "key_risks_with_refs": 5,
+   "paragraph_citation_coverage": 0.85,
+   "distinct_refs_cited": 23,
+   "information_gaps": 7
+  },
+  "cost": {
+   "total_tokens": 4390452,
+   "by_agent": {
+    "clarify": 141201,
+    "embedding": 71307,
+    "illustrator": 623573,
+    "researcher": 3275948,
+    "supervisor": 119112,
+    "synthesizer": 138538,
+    "vision": 20773
+   },
+   "first_event": "2026-12-01T04:09:02+00:00",
+   "last_event": "2026-12-01T19:07:35+00:00"
+  }
+ }
+]

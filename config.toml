@@ -10,9 +10,7 @@
 # OpenAI-compatible endpoint. Leave empty to use the official OpenAI endpoint.
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"   # Gemini OpenAI-compatible API
 # "chat_completions" works with any OpenAI-compatible provider;
-# "responses" only works with the official OpenAI Responses API;
-# "litellm" uses provider-native APIs through LiteLLM; the model name carries the provider
-#   prefix, e.g. model = "gemini/gemini-2.5-flash" (Gemini API; leave base_url empty).
+# "responses" only works with the official OpenAI Responses API.
 api = "chat_completions"
 # Default model for every agent role (override per role below).
 model = "gemini-4-hydrogen"   # general tasks
@@ -37,6 +35,11 @@ retry_attempts = 4
 # When a run still fails with a transient provider error (e.g. the connection drops while a
 # response is streaming), resume it from the steps it had completed, up to this many times.
 resume_attempts = 2
+# Context compaction: before each model call, tool outputs older than the newest
+# `compact_keep_outputs` ones and longer than `compact_min_chars` are cut to a short stub (the agent
+# can re-read them). This keeps long research runs from re-sending every page they read. 0 = off.
+compact_keep_outputs = 6
+compact_min_chars = 1200
 
 [llm.role_models]
 # Per-role model overrides; empty string = use llm.model (general tasks). Important tasks
@@ -50,6 +53,7 @@ editor = ""
 illustrator = ""
 copilot = ""
 curator = ""        # memory curator
+guardrail = ""      # request classifier (Responsible-AI guardrail)
 
 [llm.role_reasoning_effort]
 # Per-role reasoning effort; "" = use llm.reasoning_effort. Typical trade-off: deeper thinking for
@@ -63,6 +67,7 @@ editor = ""
 illustrator = ""
 copilot = ""
 curator = ""
+guardrail = ""
 
 [llm.extra_body]
 # Provider-specific fields merged into every request body (empty = none). Use this for
@@ -74,13 +79,13 @@ curator = ""
 #   "tool"    generic: images go to the vision model in a separate request and the agent gets a
 #             textual review back (works with every llm.api)
 #   "native"  the image is handed to the calling agent's own model as a tool-output image
-#             (needs llm.api = "responses" or "litellm"; falls back to "tool" otherwise)
+#             (needs llm.api = "responses"; falls back to "tool" otherwise)
 #   "off"     no image understanding (deterministic chart checks only)
 mode = "tool"
 # Empty values inherit [llm]: same endpoint, key and model. Set them to use a separate
 # multimodal model; its key goes in .env.local as DILIGENCE_LLM__VISION__API_KEY.
 model = ""
-api = ""            # "" | "chat_completions" | "litellm"
+api = ""            # "" | "chat_completions"
 base_url = ""
 max_image_px = 1280 # images are downscaled before upload
 detail = "auto"     # "auto" | "low" | "high" (OpenAI-style hint; ignored by some providers)
@@ -137,17 +142,26 @@ report_language = "English"
 confirm_scope = true
 review_report = true
 clarify_max_turns = 16
+# Investigation depth of new cases: "quick", "standard" or "deep" (presets below; each case can
+# choose its own in the UI). A preset overrides the investigation values further down.
+depth = "standard"
+# Token budget per case (0 = unlimited; each case can set its own). At budget_wrap_up of it the
+# supervisor stops dispatching research and finishes; at 100 % research stops and the report is written.
+token_budget = 0
+budget_wrap_up = 0.8
 # Investigation. The supervisor delegates research tasks and maintains the investigation board.
-# Token usage is only monitored (shown live in the UI), never limited; the loop is bounded by the
-# round / task / per-agent turn and search caps.
 max_parallel_research = 3
 max_research_tasks = 16       # reference for the supervisor, not a hard limit
 supervisor_max_turns = 16     # tool calls within one supervisor round
 supervisor_max_rounds = 30
 # The reviewer challenges the supervisor's reasoning and posts progress notes for the user: on
-# request, before finishing, and after this many completed research tasks (0 = on request only).
-review_every_tasks = 3
-max_finish_reviews = 2
+# request, once at mid-point (about half of max_research_tasks done), before finishing, and after
+# every review_every_tasks completed tasks (0 = off). Only blocking comments need the supervisor's
+# response; the others reach the report writer as caveats.
+review_every_tasks = 0
+review_midpoint = true
+max_finish_reviews = 1        # finish requests the reviewer can block; then open issues become limitations
+reviewer_max_items = 3        # comments per review (blocking first)
 researcher_max_turns = 30
 reviewer_max_turns = 16
 # Extra turns after max_turns in which a research agent may only record references from sources
@@ -161,11 +175,46 @@ light_revisions = true
 # Render check: after the writer or the editor, the report text is checked as it will be rendered
 # (Markdown shown as raw syntax, broken tables, empty sections). The editor fixes what is found,
 # at most this many rounds; 0 = only report the problems.
-render_fix_rounds = 2
+render_fix_rounds = 1
 illustrator_max_turns = 24
 # Per-agent-run tool budgets (web searches / page fetches).
 search_budget = { clarify = 8, researcher = 14, reviewer = 6, copilot = 3 }
 fetch_budget = { clarify = 6, researcher = 14, reviewer = 6, copilot = 3 }
+# How research tasks reach the research agents: "local" (in-process) or "a2a" (Agent2Agent JSON-RPC
+# to api.a2a_url, by default this server's own /a2a endpoint).
+research_transport = "local"
+
+# Depth presets (only investigation values; estimate_tokens is shown to the user when choosing).
+[workflow.presets.quick]
+max_research_tasks = 4
+supervisor_max_rounds = 10
+researcher_max_turns = 12
+review_midpoint = false
+max_finish_reviews = 1
+reviewer_max_items = 2
+salvage_turns = 3
+search_budget = { researcher = 6, reviewer = 3 }
+fetch_budget = { researcher = 6, reviewer = 3 }
+estimate_tokens = 1_500_000
+
+[workflow.presets.standard]
+max_research_tasks = 8
+supervisor_max_rounds = 18
+researcher_max_turns = 20
+search_budget = { researcher = 10 }
+fetch_budget = { researcher = 10 }
+estimate_tokens = 5_000_000
+
+[workflow.presets.deep]
+max_research_tasks = 16
+supervisor_max_rounds = 30
+researcher_max_turns = 30
+review_every_tasks = 4
+max_finish_reviews = 2
+reviewer_max_items = 4
+search_budget = { researcher = 14 }
+fetch_budget = { researcher = 14 }
+estimate_tokens = 12_000_000
 
 [sandbox]
 # Execution sandbox for researcher agents (shell / python / file tools):
@@ -189,21 +238,22 @@ exec_timeout_s = 120
 # The HTML page is always written (web review view and PDF source); "pdf" renders it with WeasyPrint.
 formats = ["md", "html", "pdf"]
 # Run the illustrator (called by the report writer as a sub-agent: charts from reference data,
-# visual review, evidence screenshots, reference images). false = standard figures only.
-illustrate = true
+# visual review, evidence screenshots, reference images). false = standard figures only
+# (deterministic timeline / ownership / key-figure charts built from the references).
+illustrate = false
 max_figures = 8
-max_custom_charts = 3     # charts the illustrator draws itself in the sandbox (matplotlib)
+max_custom_charts = 0     # charts the illustrator draws itself in the sandbox (matplotlib)
 # Evidence figures (live-page screenshot with the quote highlighted, or an excerpt card from the
 # archived text) and Wikimedia Commons reference images.
-evidence_screenshots = 2
-reference_images = 1
+evidence_screenshots = 0
+reference_images = 0
 # Only these licences are accepted for external images (versions ignored, e.g. "CC BY-SA 4.0").
 allowed_image_licenses = ["cc0", "public domain", "pd", "cc by", "cc by-sa"]
 allow_people_images = false
 figure_dpi = 200
 page_size = "A4"      # A4 | Letter
 # PDF pages checked by the vision model after publishing (0 = off).
-layout_review_pages = 2
+layout_review_pages = 0
 organisation = "DiligenceBrief"
 
 [memory]
@@ -216,10 +266,43 @@ max_notes_per_run = 3     # nominations one agent run may make
 auto_activate_case = true # lessons for the current case apply at once (false = wait for approval)
 curator_max_turns = 8
 curator_batch = 8         # nominations reviewed together
+few_shot = true           # worked examples (good / bad) in the role prompts
+
+[guardrails]
+# Responsible-AI guardrails.
+enabled = true
+# Requests: deterministic rules + an LLM intent classifier (input guardrail of the clarify agent).
+# Investigations of private individuals, stalking, harassment or other harmful goals are refused.
+classify_requests = true
+# Web input firewall: hidden HTML is dropped and passages that address an AI ("ignore previous
+# instructions", fake system / tool-call text, invisible characters ...) are cut out before a
+# page enters the case library. Flagged sources are marked for agents and in the UI.
+injection_scan = true
+# Personal data (private e-mail addresses, phone numbers, national ID / card numbers, home
+# addresses) is redacted from reference excerpts and from the report.
+pii_redaction = true
+
+[rag]
+# Semantic retrieval over the case library (tool ask_library): documents are split into chunks,
+# embedded and searched by meaning (vector) and by words (BM25), fused with reciprocal rank fusion.
+# Exact tools (find_in_source, read_pdf_pages) stay available; quotes are still checked verbatim.
+enabled = true
+embedding_model = "gemini-embedding-001"
+dimensions = 768
+base_url = ""             # "" = llm.base_url, with llm.api_key
+chunk_chars = 1200
+overlap_chars = 200
+top_k = 5
+batch = 100               # texts per embedding request
+index_timeout_s = 60
 
 [api]
 # Local web UI / API server (`diligence serve`). Single user; keep it bound to localhost.
 host = "127.0.0.1"
 port = 8765
 copilot_max_turns = 12    # tool turns of the assistant in the right-hand panel
+copilot_mcp = true        # the assistant reads the case library through the MCP server (in-process)
+mcp_enabled = true        # serve the case library over MCP (streamable HTTP at /mcp; `diligence mcp` for stdio)
+a2a_enabled = true        # serve the research agent over A2A (agent card /.well-known/agent-card.json, JSON-RPC /a2a)
+a2a_url = ""              # A2A endpoint for workflow.research_transport = "a2a" ("" = this server)
 web_dist = ""             # built frontend ("" = auto: <root>/frontend/dist)

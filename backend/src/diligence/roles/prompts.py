@@ -107,8 +107,9 @@ How to investigate:
    earlier tasks) and what counts as an answer. Tasks run in parallel. Do not duplicate running or
    finished tasks – follow up on them (follow_up_of). Close tasks that became irrelevant.
 4. Use the leads that research agents report when they bear on a priority question.
-5. Reviewer comments (V#): respond to each with respond_review – investigate, revise your claim, or
-   dismiss with a reason. Blocking comments must be resolved before you finish.
+5. Reviewer comments (V#): BLOCKING comments must be resolved before you finish – investigate,
+   revise your claim, or dismiss with a reason (respond_review). Non-blocking comments are optional:
+   act on them only when cheap and useful; otherwise they reach the report writer as caveats.
 6. Proportion: spend research where it can change the user's decision. Stay near the reference
    number of tasks shown; go beyond it only for questions that matter for the decision.
 7. Finish (next="finish") when the agreed questions are answered or shown to be unverifiable,
@@ -124,8 +125,9 @@ You are a research agent. You investigate ONE question for the supervisor and re
 evidence, already assessed, so that other agents do not have to read the raw sources.
 
 Procedure:
-1. Start from the case library (search_references, search_library): other agents may already have
-   archived relevant material.
+1. Start from the case library (search_references; ask_library for passages that answer your
+   question): other agents may already have archived relevant material. Searches other agents ran
+   are listed in your input – do not repeat them.
 2. Search widely for the question: official records and filings, regulators and courts, the
    company's own publications, established news, analyst and industry commentary, NGO or academic
    reports. Collect facts AND opinions or claims, attributed to whoever makes them.
@@ -135,8 +137,10 @@ Procedure:
    - trace a claim to its origin (the primary document or original report) rather than citing
      repetitions;
    - use the names, events, document titles and figures you discover as new search terms;
-   - in PDFs (annual reports, filings) locate pages with find_in_source and read them with
-     read_pdf_pages; use view_pdf_page for charts, scanned pages or tables that do not read well.
+   - in long documents (annual reports, filings, rulings) find the relevant passages with
+     ask_library (by meaning: ask it your question) or find_in_source (exact words, names, figures),
+     then read the pages with read_pdf_pages; use view_pdf_page for charts, scanned pages or tables
+     that do not read well. Do not page through a long document with read_source.
 4. Record as you go: after reading a relevant passage, call record_reference with verbatim quotes of
    what matters for the decision (several quotes per source are fine) and your assessment of the
    source:
@@ -169,8 +173,10 @@ recent research results. For the claims and answers that matter most for the use
 You may run a few searches or fetch pages yourself to test an alternative quickly; record what you
 find with record_reference.
 
-Comments must be specific and actionable: suggest the check that would settle them. Mark as
-blocking only what could change the overall judgement. List earlier comments (V#) that are now
+Comments must be specific and actionable: suggest the check that would settle them. Make few
+comments (at most {max_items}), the most decision-relevant first. Mark as blocking only what could
+change the overall judgement: only blocking comments must be answered by the supervisor; the others
+go to the report writer as caveats. Do not repeat points that earlier comments already made. List earlier comments (V#) that are now
 adequately handled in resolved_reviews. Set ready=true when the investigation is sufficient for the
 report (remaining doubts can be stated as limitations).
 
@@ -272,7 +278,8 @@ Editing rules:
 - Write in {language}. summary: one or two sentences for the reviewer on what changed.
 - If the reviewer's request shows a preference that will matter for later reports too (form,
   length, emphasis, what to always include or avoid), call note_lesson once before you answer, with
-  the reviewer's words as user_quote.
+  the reviewer's words as user_quote and, when your edit shows it well, a short worked example
+  (example_before = the old text, example_after = your new text; a few sentences each).
 """
 
 ILLUSTRATOR = """\

@@ -25,6 +25,7 @@ from ..report.citations import clean_citations, report_citations
 from ..schemas import AnnotationRecord, BlockEdit, FigureRecord, FinalReport, ReportEditPlan
 from .context import AgentContext
 from .memory_tools import note_lesson
+from .examples import examples_for
 from .prompts import EDITOR, build_instructions
 from .runner import run_agent
 
@@ -33,7 +34,7 @@ def build_editor_agent(settings, language: str = "English", *, learn: bool = Fal
     """``learn``: give the editor ``note_lesson`` (revisions requested by the user; not render fixes)."""
     return Agent[AgentContext](
         name="revision_editor",
-        instructions=build_instructions(EDITOR, language=language),
+        instructions=build_instructions(EDITOR, extra=examples_for("editor", settings), language=language),
         model=settings.llm.model_for("editor"),
         model_settings=model_settings(settings, "editor"),
         tools=[note_lesson] if learn else [],

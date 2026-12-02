@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Brain, CirclePause, CirclePlay, CircleStop, Coins, MessageCircleQuestion, Settings, ShieldCheck } from "lucide-react";
+import { Brain, CirclePause, CirclePlay, CircleStop, Coins, FlagTriangleRight, MessageCircleQuestion, Settings,
+  ShieldCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { startCase } from "@/lib/live";
 import { useLiveCase, useUi } from "@/lib/store";
-import { fmtTokens, RISK_STYLE, STATUS_LABEL } from "@/lib/utils";
+import { cn, fmtTokens, RISK_STYLE, STATUS_LABEL } from "@/lib/utils";
 import { Badge, Button, Tip } from "../ui";
 
 export function TopBar() {
@@ -15,7 +16,7 @@ export function TopBar() {
   const qc = useQueryClient();
 
   const control = useMutation({
-    mutationFn: async (action: "start" | "pause" | "cancel") => {
+    mutationFn: async (action: "start" | "pause" | "cancel" | "wrap_up") => {
       if (!caseId) return;
       if (action === "start") return startCase(caseId);
       await api.control(caseId, action);
@@ -48,12 +49,31 @@ export function TopBar() {
             <Badge className={RISK_STYLE[st.overall_risk]?.cls}>Risk: {RISK_STYLE[st.overall_risk]?.label}</Badge>
           )}
           <div className="ml-auto flex items-center gap-3">
-            <Tip content={`${st.total_tokens.toLocaleString()} tokens used by this case (per agent: Overview)`}>
+            <Tip content={`${st.total_tokens.toLocaleString()} tokens used by this case (per agent: Overview)`
+                          + (st.budget?.budget ? `; budget ${st.budget.budget.toLocaleString()}` : "")
+                          + (st.budget?.depth ? `; depth: ${st.budget.depth}` : "")}>
               <div className="flex items-center gap-1.5 text-[12px] text-ink-2">
                 <Coins className="size-3.5 text-ink-3" />
-                <span className="tabular-nums">{fmtTokens(st.total_tokens)} tokens</span>
+                <span className="tabular-nums">
+                  {fmtTokens(st.total_tokens)}{st.budget?.budget ? ` / ${fmtTokens(st.budget.budget)}` : ""} tokens
+                </span>
+                {!!st.budget?.budget && (
+                  <span className="h-1.5 w-14 overflow-hidden rounded-full bg-line-2">
+                    <span className={cn("block h-full", st.budget.phase === "ok" ? "bg-accent-2" :
+                                        st.budget.phase === "wrap_up" ? "bg-warning" : "bg-critical")}
+                          style={{ width: `${Math.min(100, (100 * st.total_tokens) / st.budget.budget)}%` }} />
+                  </span>
+                )}
               </div>
             </Tip>
+            {st.status === "investigating" && !st.budget?.wrap_up_requested && (
+              <Tip content="Stop the research now and write the report from the evidence gathered so far">
+                <Button size="sm" variant="outline" loading={control.isPending && control.variables === "wrap_up"}
+                        onClick={() => control.mutate("wrap_up")}>
+                  <FlagTriangleRight className="size-3.5" /> Wrap up
+                </Button>
+              </Tip>
+            )}
             {st.running ? (
               <>
                 <Tip content="Stop after the current stage (resumable)">
@@ -68,7 +88,7 @@ export function TopBar() {
                   </Button>
                 </Tip>
               </>
-            ) : !waiting && !done ? (
+            ) : !waiting && !done && st.status !== "refused" ? (
               <Button size="sm" variant="primary" loading={control.isPending} onClick={() => control.mutate("start")}>
                 <CirclePlay className="size-3.5" /> Resume
               </Button>
@@ -112,5 +132,6 @@ export function StatusChip({ running, pausing, waiting, status, connection }: {
     return <Badge className="bg-warning-soft text-[#8a6100]"><span className="size-1.5 rounded-full bg-warning" />Needs review: {label}</Badge>;
   }
   if (status === "done") return <Badge className="bg-good-soft text-[#08791a]">Complete</Badge>;
+  if (status === "refused") return <Badge className="bg-critical-soft text-critical">Refused</Badge>;
   return <Badge>Paused · {label}</Badge>;
 }

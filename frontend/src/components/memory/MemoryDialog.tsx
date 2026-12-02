@@ -137,9 +137,12 @@ function AddForm({ caseId, onDone }: { caseId: string | null; onDone: () => void
   const [roles, setRoles] = useState<string[]>([]);
   const [kind, setKind] = useState<Lesson["kind"]>("preference");
   const [scope, setScope] = useState<"global" | "case">("global");
+  const [before, setBefore] = useState("");
+  const [after, setAfter] = useState("");
   const add = useMutation({
     mutationFn: () => api.addLesson({ text: text.trim(), when: when.trim(), roles, kind, scope,
-                                      case_id: scope === "case" ? caseId : null }),
+                                      case_id: scope === "case" ? caseId : null,
+                                      example_before: before.trim(), example_after: after.trim() }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["memory"] }); onDone(); },
   });
   return (
@@ -150,6 +153,13 @@ function AddForm({ caseId, onDone }: { caseId: string | null; onDone: () => void
       <Input value={when} onChange={(e) => setWhen(e.target.value)} placeholder="When it applies (empty = always)" />
       <div className="text-[11.5px] text-ink-3">Which agents should follow it?</div>
       <RolePicker roles={roles} onChange={setRoles} />
+      <details className="text-[12px]">
+        <summary className="cursor-pointer text-ink-3">Add a worked example (optional): the agents see it as an example</summary>
+        <div className="mt-1 flex flex-col gap-1">
+          <Textarea rows={2} value={before} onChange={(e) => setBefore(e.target.value)} placeholder="Instead of … (before)" />
+          <Textarea rows={2} value={after} onChange={(e) => setAfter(e.target.value)} placeholder="… write (after)" />
+        </div>
+      </details>
       <div className="flex items-center gap-1.5">
         <Select value={kind} onChange={(e) => setKind(e.target.value as Lesson["kind"])} className="h-7 w-32 text-[12px]">
           <option value="preference">preference</option><option value="lesson">lesson</option>

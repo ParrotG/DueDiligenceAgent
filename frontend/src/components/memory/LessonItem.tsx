@@ -107,6 +107,13 @@ export function LessonItem({ l, caseId, titles }: { l: Lesson; caseId: string | 
         <>
           <div className="text-[13px] leading-snug">{l.text}</div>
           {l.when && <div className="mt-0.5 text-[12px] text-ink-2">When: {l.when}</div>}
+          {l.example_after && (
+            <div className="mt-1 rounded-md bg-canvas px-2 py-1.5 text-[12px]">
+              <span className="text-[11px] font-medium text-ink-3">Worked example (shown to the agents)</span>
+              {l.example_before && <div className="text-ink-3 line-through decoration-ink-3/40">{l.example_before}</div>}
+              <div className="text-ink">{l.example_after}</div>
+            </div>
+          )}
           <div className="mt-1 flex flex-wrap items-center gap-1"><span className="text-[11px] text-ink-3">For</span><RoleChips roles={l.roles} /></div>
           {(l.why || quote) && (
             <div className="mt-1 text-[12px] text-ink-3">
@@ -173,18 +180,28 @@ function LessonHistory({ l, titles }: { l: Lesson; titles: Record<string, string
 }
 
 function EditForm({ l, saving, onSave, onCancel }: {
-  l: Pick<Lesson, "text" | "when" | "roles" | "kind">; saving: boolean;
-  onSave: (body: { text: string; when: string; roles: string[]; kind: Lesson["kind"] }) => void; onCancel: () => void;
+  l: Pick<Lesson, "text" | "when" | "roles" | "kind" | "example_before" | "example_after">; saving: boolean;
+  onSave: (body: { text: string; when: string; roles: string[]; kind: Lesson["kind"]; example_before: string;
+                   example_after: string }) => void; onCancel: () => void;
 }) {
   const [text, setText] = useState(l.text);
   const [when, setWhen] = useState(l.when);
   const [roles, setRoles] = useState<string[]>(l.roles);
   const [kind, setKind] = useState<Lesson["kind"]>(l.kind);
+  const [before, setBefore] = useState(l.example_before ?? "");
+  const [after, setAfter] = useState(l.example_after ?? "");
   return (
     <div className="flex flex-col gap-1.5">
       <Textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} />
       <Input value={when} onChange={(e) => setWhen(e.target.value)} placeholder="When it applies (empty = always)" />
       <RolePicker roles={roles} onChange={setRoles} />
+      <details className="text-[12px]" open={!!(before || after)}>
+        <summary className="cursor-pointer text-ink-3">Worked example (optional, shown to the agents)</summary>
+        <div className="mt-1 flex flex-col gap-1">
+          <Textarea rows={2} value={before} onChange={(e) => setBefore(e.target.value)} placeholder="Instead of … (before)" />
+          <Textarea rows={2} value={after} onChange={(e) => setAfter(e.target.value)} placeholder="… write (after)" />
+        </div>
+      </details>
       <div className="flex items-center gap-1.5">
         <Select value={kind} onChange={(e) => setKind(e.target.value as Lesson["kind"])} className="h-7 w-32 text-[12px]">
           <option value="preference">preference</option><option value="lesson">lesson</option>
@@ -192,7 +209,8 @@ function EditForm({ l, saving, onSave, onCancel }: {
         <span className="flex-1" />
         <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
         <Button size="sm" variant="primary" loading={saving} disabled={text.trim().length < 3 || !roles.length}
-                onClick={() => onSave({ text: text.trim(), when: when.trim(), roles, kind })}>Save</Button>
+                onClick={() => onSave({ text: text.trim(), when: when.trim(), roles, kind,
+                                         example_before: before.trim(), example_after: after.trim() })}>Save</Button>
       </div>
     </div>
   );

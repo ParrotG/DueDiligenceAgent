@@ -55,6 +55,7 @@ class RoleModels(BaseModel):
     illustrator: str = ""
     copilot: str = ""
     curator: str = ""
+    guardrail: str = ""
 
 
 ReasoningEffort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -72,6 +73,7 @@ class RoleReasoningEffort(BaseModel):
     illustrator: ReasoningEffort = ""
     copilot: ReasoningEffort = ""
     curator: ReasoningEffort = ""
+    guardrail: ReasoningEffort = ""
 
 
 class VisionSettings(BaseModel):
@@ -82,14 +84,14 @@ class VisionSettings(BaseModel):
                  model and returns its textual review. Works with any OpenAI-compatible
                  multimodal endpoint and with every ``llm.api``.
     * ``native`` the image is returned to the calling agent itself as a tool-output image, so its
-                 own model looks at it. Needs ``llm.api = "responses"`` or ``"litellm"``; with
+                 own model looks at it. Needs ``llm.api = "responses"``; with
                  ``chat_completions`` it falls back to ``tool``.
     Empty ``model`` / ``api`` / ``base_url`` / ``api_key`` inherit the main ``[llm]`` values.
     """
 
     mode: Literal["off", "tool", "native"] = "tool"
     model: str = ""
-    api: Literal["", "chat_completions", "litellm"] = ""
+    api: Literal["", "chat_completions"] = ""
     base_url: str = ""
     api_key: SecretStr = SecretStr("")
     max_image_px: int = 1280
@@ -101,8 +103,7 @@ class LLMSettings(BaseModel):
     base_url: str = ""
     api_key: SecretStr = SecretStr("")
     # chat_completions / responses: OpenAI SDK client against ``base_url``.
-    # litellm: LiteLLM provider-native APIs (e.g. model "gemini/gemini-2.5-flash" -> Gemini API).
-    api: Literal["chat_completions", "responses", "litellm"] = "chat_completions"
+    api: Literal["chat_completions", "responses"] = "chat_completions"
     model: str = "gpt-5-mini"
     structured_output: Literal["json_schema", "json_object", "prompt"] = "json_schema"
     temperature: float | None = None
@@ -111,6 +112,11 @@ class LLMSettings(BaseModel):
     retry_attempts: int = 4
     resume_attempts: int = 2
     role_models: RoleModels = Field(default_factory=RoleModels)
+    # Context compaction: tool outputs older than the newest ``compact_keep_outputs`` ones and longer
+    # than ``compact_min_chars`` are cut to a short stub before each model call (0 = off). The agent
+    # can re-read anything it needs; quotes are always checked against the archived source.
+    compact_keep_outputs: int = 6
+    compact_min_chars: int = 1200
     # Thinking/reasoning effort for reasoning models ("" = provider default, parameter not sent).
     reasoning_effort: ReasoningEffort = ""
     role_reasoning_effort: RoleReasoningEffort = Field(default_factory=RoleReasoningEffort)
@@ -164,8 +170,38 @@ class StorageSettings(BaseModel):
     sessions_db: str = "sessions.db"
 
 
+DEPTH_FIELDS = (
+    "max_research_tasks", "max_parallel_research", "supervisor_max_rounds", "researcher_max_turns",
+    "reviewer_max_turns", "review_every_tasks", "review_midpoint", "max_finish_reviews", "reviewer_max_items",
+    "salvage_turns", "search_budget", "fetch_budget", "token_budget",
+)
+
+
+def _default_presets() -> dict[str, dict[str, Any]]:
+    return {
+        "quick": {"max_research_tasks": 4, "supervisor_max_rounds": 10, "researcher_max_turns": 12,
+                  "review_midpoint": False, "max_finish_reviews": 1, "reviewer_max_items": 2, "salvage_turns": 3,
+                  "search_budget": {"researcher": 6, "reviewer": 3}, "fetch_budget": {"researcher": 6, "reviewer": 3},
+                  "estimate_tokens": 1_500_000},
+        "standard": {"max_research_tasks": 8, "supervisor_max_rounds": 18, "researcher_max_turns": 20,
+                     "search_budget": {"researcher": 10}, "fetch_budget": {"researcher": 10},
+                     "estimate_tokens": 5_000_000},
+        "deep": {"max_research_tasks": 16, "supervisor_max_rounds": 30, "researcher_max_turns": 30,
+                 "review_every_tasks": 4, "max_finish_reviews": 2, "reviewer_max_items": 4,
+                 "search_budget": {"researcher": 14}, "fetch_budget": {"researcher": 14},
+                 "estimate_tokens": 12_000_000},
+    }
+
+
 class WorkflowSettings(BaseModel):
     report_language: str = "English"
+    # Investigation depth of new cases (a key of ``presets``); each case may choose its own.
+    depth: str = "standard"
+    presets: dict[str, dict[str, Any]] = Field(default_factory=_default_presets)
+    # Token budget per case (0 = unlimited). At ``budget_wrap_up`` of it the supervisor is told to
+    # stop dispatching research and finish; at 100 % research stops and the report is written.
+    token_budget: int = 0
+    budget_wrap_up: float = 0.8
     # Human checkpoints (the CLI `--auto` flag bypasses them).
     confirm_scope: bool = True
     review_report: bool = True
@@ -176,14 +212,16 @@ class WorkflowSettings(BaseModel):
     max_research_tasks: int = 16        # reference for the supervisor, not a hard limit
     supervisor_max_turns: int = 16      # tool calls within one supervisor round
     supervisor_max_rounds: int = 30
-    review_every_tasks: int = 3         # reviewer runs after this many completed tasks (0 = on request only)
-    max_finish_reviews: int = 2         # reviewer objections a finish request can meet before it goes through
+    review_every_tasks: int = 0         # reviewer runs after this many completed tasks (0 = off)
+    review_midpoint: bool = True        # one review when about half of max_research_tasks are done
+    max_finish_reviews: int = 1         # reviewer objections a finish request can meet before it goes through
+    reviewer_max_items: int = 3         # comments per review (blocking ones first)
     researcher_max_turns: int = 30
     reviewer_max_turns: int = 16
     salvage_turns: int = 6
     synthesizer_max_turns: int = 14
     light_revisions: bool = True
-    render_fix_rounds: int = 2          # editor rounds fixing render-check problems (0 = report only)
+    render_fix_rounds: int = 1          # editor rounds fixing render-check problems (0 = report only)
     illustrator_max_turns: int = 24
     search_budget: dict[str, int] = Field(
         default_factory=lambda: {"clarify": 8, "researcher": 14, "reviewer": 6, "copilot": 3}
@@ -191,6 +229,55 @@ class WorkflowSettings(BaseModel):
     fetch_budget: dict[str, int] = Field(
         default_factory=lambda: {"clarify": 6, "researcher": 14, "reviewer": 6, "copilot": 3}
     )
+    # How the supervisor's research tasks reach the research agents: "local" (in-process call) or
+    # "a2a" (Agent2Agent JSON-RPC to ``api.a2a_url``, by default this server's own /a2a endpoint).
+    research_transport: Literal["local", "a2a"] = "local"
+
+    def for_case(self, options: dict[str, Any] | None) -> "WorkflowSettings":
+        """These settings with the case's depth preset and its own overrides applied."""
+        options = options or {}
+        update: dict[str, Any] = {}
+        preset = self.presets.get(str(options.get("depth") or self.depth)) or {}
+        for source in (preset, options):
+            for key, value in source.items():
+                if key not in DEPTH_FIELDS or value is None:
+                    continue
+                if key in ("search_budget", "fetch_budget"):
+                    value = {**getattr(self, key), **update.get(key, {}), **value}
+                update[key] = value
+        return self.model_copy(update=update) if update else self
+
+    def estimate_tokens(self, depth: str) -> int:
+        return int((self.presets.get(depth) or {}).get("estimate_tokens") or 0)
+
+
+class GuardrailSettings(BaseModel):
+    """Responsible-AI guardrails (see :mod:`diligence.safety`)."""
+
+    enabled: bool = True
+    # Requests: deterministic rules, then an LLM intent classifier (SDK input guardrail on the
+    # clarify agent) that refuses investigations of private individuals, stalking, harassment ...
+    classify_requests: bool = True
+    # Web input firewall: hidden HTML is dropped at extraction and passages that look like
+    # instructions to an AI (prompt injection) are cut out before a page enters the library.
+    injection_scan: bool = True
+    # Personal data (private e-mail addresses, phone numbers, ID numbers ...) is redacted from
+    # reference excerpts and the report.
+    pii_redaction: bool = True
+
+
+class RagSettings(BaseModel):
+    """Semantic retrieval over the case library (``ask_library``): chunks + embeddings + BM25."""
+
+    enabled: bool = True
+    embedding_model: str = "gemini-embedding-001"
+    dimensions: int = 768
+    base_url: str = ""                  # "" = llm.base_url (key: llm.api_key)
+    chunk_chars: int = 1200
+    overlap_chars: int = 200
+    top_k: int = 5
+    batch: int = 100                    # texts per embedding request
+    index_timeout_s: float = 60         # ask_library waits this long for pending indexing
 
 
 class MemorySettings(BaseModel):
@@ -206,6 +293,7 @@ class MemorySettings(BaseModel):
     auto_activate_case: bool = True
     curator_max_turns: int = 8
     curator_batch: int = 8              # nominations reviewed together
+    few_shot: bool = True               # worked examples in the role prompts
 
 
 class SandboxSettings(BaseModel):
@@ -222,18 +310,18 @@ class ReportSettings(BaseModel):
     """Report production: figures, reference images and document formats."""
 
     formats: list[Literal["md", "html", "pdf"]] = Field(default_factory=lambda: ["md", "html", "pdf"])
-    illustrate: bool = True             # run the illustrator agent (else standard figures only)
+    illustrate: bool = False            # run the illustrator agent (else standard figures only)
     max_figures: int = 8
-    max_custom_charts: int = 3          # charts drawn by the illustrator in the sandbox
-    evidence_screenshots: int = 2       # max highlighted screenshots of evidence pages
-    reference_images: int = 1           # max external reference images (Wikimedia Commons)
+    max_custom_charts: int = 0          # charts drawn by the illustrator in the sandbox
+    evidence_screenshots: int = 0       # max highlighted screenshots of evidence pages
+    reference_images: int = 0           # max external reference images (Wikimedia Commons)
     allowed_image_licenses: list[str] = Field(
         default_factory=lambda: ["cc0", "public domain", "pd", "cc by", "cc by-sa"]
     )
     allow_people_images: bool = False
     figure_dpi: int = 200
     page_size: Literal["A4", "Letter"] = "A4"
-    layout_review_pages: int = 2        # PDF pages checked by the vision model (0 = off)
+    layout_review_pages: int = 0        # PDF pages checked by the vision model (0 = off)
     organisation: str = "DiligenceBrief"  # shown on the cover / header
 
 
@@ -243,6 +331,12 @@ class ApiSettings(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8765
     copilot_max_turns: int = 12
+    # The assistant reads the case library through this server's MCP endpoint (in-process
+    # connection); false = the same tools as plain function tools.
+    copilot_mcp: bool = True
+    mcp_enabled: bool = True            # serve the case library over MCP at /mcp
+    a2a_enabled: bool = True            # serve the research agent over A2A at /a2a
+    a2a_url: str = ""                   # A2A endpoint used when workflow.research_transport = "a2a" ("" = this server)
     web_dist: str = ""                  # built frontend directory ("" = auto: <root>/frontend/dist)
 
 
@@ -269,6 +363,8 @@ class Settings(BaseSettings):
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     report: ReportSettings = Field(default_factory=ReportSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
+    guardrails: GuardrailSettings = Field(default_factory=GuardrailSettings)
+    rag: RagSettings = Field(default_factory=RagSettings)
     api: ApiSettings = Field(default_factory=ApiSettings)
 
     @classmethod

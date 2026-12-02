@@ -28,6 +28,8 @@ class NewLesson(BaseModel):
     case_id: str | None = None
     when: str = ""
     why: str = ""
+    example_before: str = Field(default="", max_length=1500)
+    example_after: str = Field(default="", max_length=1500)
 
 
 class LessonPatch(BaseModel):
@@ -38,6 +40,8 @@ class LessonPatch(BaseModel):
     case_id: str | None = None
     when: str | None = None
     why: str | None = None
+    example_before: str | None = Field(default=None, max_length=1500)
+    example_after: str | None = Field(default=None, max_length=1500)
     status: Literal["active", "retired"] | None = None
 
 

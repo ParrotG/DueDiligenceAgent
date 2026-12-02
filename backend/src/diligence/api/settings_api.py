@@ -23,17 +23,20 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 ROLES = ("clarify", "supervisor", "researcher", "reviewer", "synthesizer", "editor", "illustrator", "copilot",
-         "curator")
+         "curator", "guardrail")
 
 # group -> [(path, label, help)]
 FIELDS: dict[str, list[tuple[str, str, str]]] = {
     "Models": [
-        ("llm.api", "API transport", "chat_completions / responses (OpenAI SDK) or litellm (provider-native)."),
+        ("llm.api", "API transport", "chat_completions (any OpenAI-compatible provider) or responses (official OpenAI only)."),
         ("llm.base_url", "Base URL", "OpenAI-compatible endpoint ('' = provider default)."),
         ("llm.model", "Default model", "Used by every role without an override."),
         ("llm.structured_output", "Structured output", "json_schema when the provider supports it, else prompt."),
         ("llm.reasoning_effort", "Default reasoning effort", "'' = provider default (not sent)."),
         ("llm.temperature", "Temperature", "Empty = provider default."),
+        ("llm.compact_keep_outputs", "Context compaction: keep newest outputs",
+         "Older long tool outputs are cut to a stub before each model call (0 = off)."),
+        ("llm.compact_min_chars", "Context compaction: min length", "Tool outputs shorter than this stay whole."),
         *[(f"llm.role_models.{r}", f"Model: {r}", "'' = default model.") for r in ROLES],
         *[(f"llm.role_reasoning_effort.{r}", f"Effort: {r}", "'' = default effort.") for r in ROLES],
     ],
@@ -47,11 +50,20 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
     "Workflow": [
         ("workflow.confirm_scope", "Confirm scope", "Stop for a human to agree on the subject and the questions."),
         ("workflow.review_report", "Review report", "Stop for a human after the report."),
+        ("workflow.depth", "Default depth", "quick / standard / deep: preset of new cases (each case can change it)."),
+        ("workflow.token_budget", "Default token budget", "Tokens per case (0 = unlimited); each case can change it."),
+        ("workflow.budget_wrap_up", "Wrap up at budget share", "Share of the budget at which no new research is "
+                                                              "dispatched (e.g. 0.8)."),
         ("workflow.max_parallel_research", "Parallel research agents", ""),
         ("workflow.max_research_tasks", "Research tasks (reference)", "Guide for the supervisor, not a hard limit."),
         ("workflow.supervisor_max_rounds", "Supervisor max rounds", ""),
         ("workflow.review_every_tasks", "Review every N tasks", "Reviewer checks in after this many finished tasks "
-                                                                "(0 = on request only)."),
+                                                                "(0 = off)."),
+        ("workflow.review_midpoint", "Mid-point review", "One review when about half of the research tasks are done."),
+        ("workflow.max_finish_reviews", "Finish requests the reviewer can block", "Then open issues become "
+                                                                                 "limitations in the report."),
+        ("workflow.reviewer_max_items", "Comments per review", "Blocking comments first."),
+        ("workflow.research_transport", "Research transport", "local (in-process) or a2a (Agent2Agent JSON-RPC)."),
         ("workflow.researcher_max_turns", "Research agent max turns", ""),
         ("workflow.reviewer_max_turns", "Reviewer max turns", ""),
         ("workflow.illustrator_max_turns", "Illustrator max turns", ""),
@@ -80,6 +92,22 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("report.allow_people_images", "Allow images of people", ""),
         ("report.layout_review_pages", "Layout-review pages", "PDF pages checked by the vision model (0 = off)."),
     ],
+    "Guardrails": [
+        ("guardrails.enabled", "Guardrails", "Responsible-AI guardrails on requests, web input and outputs."),
+        ("guardrails.classify_requests", "Request classifier", "LLM intent classifier (input guardrail) after "
+                                                              "the deterministic rules."),
+        ("guardrails.injection_scan", "Injection firewall", "Drop hidden HTML and instruction-like passages from "
+                                                           "fetched pages."),
+        ("guardrails.pii_redaction", "Redact personal data", "Private e-mails, phones, ID numbers, home addresses "
+                                                            "in excerpts and the report."),
+    ],
+    "Retrieval": [
+        ("rag.enabled", "Semantic retrieval (ask_library)", "Chunks + embeddings + BM25 over the case library."),
+        ("rag.embedding_model", "Embedding model", "OpenAI-compatible /embeddings model."),
+        ("rag.dimensions", "Embedding dimensions", "0 = model default."),
+        ("rag.top_k", "Passages per question", ""),
+        ("rag.chunk_chars", "Chunk size (characters)", "Applies to sources indexed from now on."),
+    ],
     "Sandbox": [
         ("sandbox.backend", "Sandbox backend", "none / unix_local / docker."),
         ("sandbox.docker_memory", "Memory", "e.g. 2g"),
@@ -94,9 +122,17 @@ FIELDS: dict[str, list[tuple[str, str, str]]] = {
                                                                     "Inferred lessons for all investigations "
                                                                     "always wait."),
         ("memory.curator_max_turns", "Curator max turns", ""),
+        ("memory.few_shot", "Worked examples", "Few-shot examples (weak vs strong) in the role prompts."),
     ],
     "Assistant": [
         ("api.copilot_max_turns", "Assistant max turns", "Tool turns of the case assistant per message."),
+        ("api.copilot_mcp", "Assistant reads via MCP", "The assistant's library tools come from the case-library "
+                                                       "MCP server."),
+    ],
+    "Protocols": [
+        ("api.mcp_enabled", "MCP server at /mcp", "The case library for MCP clients (after a restart)."),
+        ("api.a2a_enabled", "A2A research agent at /a2a", "Agent card at /.well-known/agent-card.json."),
+        ("api.a2a_url", "A2A endpoint", "Used with research transport a2a ('' = this server)."),
     ],
 }
 ALLOWED = {path for group in FIELDS.values() for path, _, _ in group}

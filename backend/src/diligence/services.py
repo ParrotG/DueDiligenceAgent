@@ -11,8 +11,9 @@ from typing import Any
 from .config import Settings, get_settings
 from .live import LiveHub
 from .memory import Memory
-from .llm import configure_llm, model_provider_for
+from .llm import configure_llm
 from .observability import EventBus, SqliteTraceProcessor
+from .rag import build_retriever
 from .sandbox import SandboxProvider
 from .storage.db import Database
 from .storage.library import DocumentLibrary
@@ -36,6 +37,11 @@ class Services:
     sandbox: SandboxProvider
     # Optional Agents SDK ModelProvider override (used by offline tests / alternative backends).
     model_provider: Any = field(default=None)
+    llm_enabled: bool = False             # configure_llm ran (real provider)
+    # Semantic retrieval over the case library (rag.Retriever).
+    rag: Any = field(default=None)
+    # httpx transport for the A2A research client (tests route it to the in-process app).
+    a2a_transport: Any = field(default=None)
     # Image understanding service (None = disabled / not configured).
     vision: Any = field(default=None)
     # Live AG-UI event hub for web clients (workflow + agent streams).
@@ -58,18 +64,26 @@ class Services:
             store=store,
             library=DocumentLibrary(store, settings),
             searcher=WebSearcher(settings.search),
-            fetcher=Fetcher(settings.fetch, settings.cache_dir / "fetch"),
+            fetcher=Fetcher(settings.fetch, settings.cache_dir / "fetch", strip_hidden=_strip_hidden(settings)),
             events=EventBus(store),
             sandbox=SandboxProvider(settings.sandbox),
         )
         services.memory = Memory(services)
+        services.rag = build_retriever(services, with_llm)
         services.events.subscribe(services.live.on_case_event)
         store.on_tokens = services.live.publish_tokens
         if with_llm:
             configure_llm(settings, trace_processors=[SqliteTraceProcessor(store)])
-            services.model_provider = model_provider_for(settings)
+            services.llm_enabled = True
             services.vision = build_vision(settings, store)
         return services
+
+    def workflow_for(self, case_id: str | None):
+        """Workflow settings of one case: the global ones with the case's depth preset and budget."""
+        wf = self.settings.workflow
+        if not case_id:
+            return wf
+        return wf.for_case(self.store.get_meta(case_id).get("options") or {})
 
     async def reconfigure(self, settings: Settings) -> None:
         """Apply new settings (web UI) without restarting: rebuild the settings-bound components.
@@ -81,11 +95,11 @@ class Services:
         self.settings = settings
         self.library.settings = settings
         self.searcher = WebSearcher(settings.search)
-        self.fetcher = Fetcher(settings.fetch, settings.cache_dir / "fetch")
+        self.fetcher = Fetcher(settings.fetch, settings.cache_dir / "fetch", strip_hidden=_strip_hidden(settings))
         self.sandbox = SandboxProvider(settings.sandbox)
-        if self.vision is not None or self.model_provider is not None:
+        if self.llm_enabled:
             configure_llm(settings, trace_processors=[SqliteTraceProcessor(self.store)])
-            self.model_provider = model_provider_for(settings)
+            self.rag = build_retriever(self, True)
             self.vision = build_vision(settings, self.store)
         await old_fetcher.aclose()
 
@@ -103,3 +117,7 @@ class Services:
 
     async def __aexit__(self, *exc) -> None:
         await self.aclose()
+
+
+def _strip_hidden(settings: Settings) -> bool:
+    return settings.guardrails.enabled and settings.guardrails.injection_scan

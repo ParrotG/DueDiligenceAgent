@@ -9,8 +9,10 @@
     │   wait for a task to finish ──► its report becomes news                              │
     └──────────────────────────────────────────────────────────────────────────────────────┘
 
-Token usage is only monitored (shown to the user), never used as a limit: the loop is bounded
-by ``supervisor_max_rounds`` (``max_research_tasks`` guides the supervisor) and the per-agent turn/search/fetch caps.
+The loop is bounded by ``supervisor_max_rounds`` (``max_research_tasks`` guides the supervisor), the
+per-agent turn/search/fetch caps of the case's depth preset and, optionally, the case's token budget
+(see :mod:`.budget`). The user can wrap up at any time: running research is stopped, the supervisor
+settles its answers in one last round and the report is written from what exists.
 
 The loop state (round, the supervisor's plan, undelivered news) lives in the case meta, so a
 stopped or crashed run resumes where it left off; tasks that were running are restarted.
@@ -26,8 +28,10 @@ from ..roles.research import run_research
 from ..roles.reviewer import run_review
 from ..roles.supervisor import run_supervisor_round
 from ..schemas import ReviewRecord
+from .budget import budget_state
 
 STATE_KEY = "investigation"
+POLL_S = 2.0      # while research runs: how often closures, wrap-up and the budget are checked
 
 
 class Investigation:
@@ -35,11 +39,15 @@ class Investigation:
                  pause_check: Callable[[], bool] = lambda: False):
         self.services = services
         self.store = services.store
-        self.wf = services.settings.workflow
         self.case_id = case_id
         self.emit = emit
         self.pause_check = pause_check
         self.running: dict[str, asyncio.Task] = {}
+
+    @property
+    def wf(self):
+        """The case's workflow settings (depth preset, budget), re-read so that changes apply at once."""
+        return self.services.workflow_for(self.case_id)
 
     # ------------------------------------------------------------------ state
     def state(self) -> dict[str, Any]:
@@ -73,9 +81,31 @@ class Investigation:
                 self.store.update_task(self.case_id, task_id, status="pending")
             raise
 
+    def _stop_reason(self) -> str | None:
+        """'exhausted' (budget used up), 'wrap_up' (the user asked to wrap up) or None."""
+        b = budget_state(self.services, self.case_id)
+        if b.phase == "exhausted":
+            return "exhausted"
+        return "wrap_up" if b.requested else None
+
     async def _loop(self) -> str:
         while True:
+            stop = self._stop_reason()
+            if stop == "exhausted":
+                b = budget_state(self.services, self.case_id)
+                self.emit("warning", f"token budget used up ({b.used:,} of {b.budget:,}); research stops and the "
+                                     "report is written from the evidence gathered", stage="investigating",
+                          data={"budget": b.budget, "used": b.used})
+                await self._stop_all()
+                self.store.update_meta(self.case_id, wrap_up=None, stopped_by="budget")
+                return "finish"
             st = self.state()
+            final = stop == "wrap_up"
+            if final:  # one last supervisor round to settle answers and claims; no new research
+                await self._stop_all()
+                st = self.state()
+                st["news"].append("The user asked to wrap up: research has stopped. Record or refine your answers "
+                                  "and claims from the evidence you have, then finish.")
             st["round"] += 1
             news, st["news"] = st["news"], []
             self.save(st)
@@ -88,6 +118,11 @@ class Investigation:
             self.emit("supervisor", turn.summary.strip() or f"round {round_no} done", stage="investigating",
                       data={"round": round_no, "next": turn.next, "plan": st["plan"]})
             self._apply_closures()
+            if final:
+                self.store.update_meta(self.case_id, wrap_up=None, stopped_by="user")
+                self.emit("stage", "wrapped up at the user's request", stage="investigating")
+                await self._stop_all()
+                return "finish"
 
             if round_no >= self.wf.supervisor_max_rounds and turn.next != "finish":
                 self.emit("warning", f"supervisor round limit ({self.wf.supervisor_max_rounds}) reached; finishing",
@@ -95,12 +130,20 @@ class Investigation:
                 await self._stop_all()
                 return "finish"
 
-            periodic = self.wf.review_every_tasks and st["since_review"] >= self.wf.review_every_tasks
-            if turn.next in ("review", "finish") or periodic:
+            wf = self.wf
+            periodic = bool(wf.review_every_tasks and st["since_review"] >= wf.review_every_tasks)
+            done = sum(t["status"] in ("done", "partial") for t in self.store.list_tasks(self.case_id))
+            midpoint = (wf.review_midpoint and not st.get("mid_review") and turn.next not in ("review", "finish")
+                        and done >= max(2, wf.max_research_tasks // 2))
+            if midpoint:
+                st["mid_review"] = True
+                self.save(st)
+            if turn.next in ("review", "finish") or periodic or midpoint:
                 reason = {"finish": "The supervisor considers the investigation complete and wants to write the "
                                     "report. Check whether it is ready.",
                           "review": "The supervisor asks for your review."}.get(
-                    turn.next, f"Periodic review after {st['since_review']} completed research task(s).")
+                    turn.next, f"Mid-point review: {done} research task(s) completed." if midpoint else
+                    f"Periodic review after {st['since_review']} completed research task(s).")
                 review = await self._review(round_no, reason)
                 if turn.next == "finish":
                     blocking = [v for v in self.store.list_items(self.case_id, "review", statuses=["open"])
@@ -154,10 +197,13 @@ class Investigation:
         st = self.state()
         st["since_review"] = 0
         st["recent_reports"] = []
-        if review.items:
-            st["news"].append(f"Reviewer: {len(review.items)} new comment(s) on the board"
-                              + (" (some blocking)" if any(i.blocking for i in review.items) else "")
-                              + ". Respond to them with respond_review.")
+        blocking = sum(i.blocking for i in review.items)
+        if blocking:
+            st["news"].append(f"Reviewer: {blocking} BLOCKING comment(s) on the board: resolve them with "
+                              "respond_review before you finish.")
+        if len(review.items) > blocking:
+            st["news"].append(f"Reviewer: {len(review.items) - blocking} non-blocking note(s) on the board; they go "
+                              "to the report writer as caveats (respond only if cheap and useful).")
         self.save(st)
         return review
 
@@ -180,15 +226,30 @@ class Investigation:
 
     async def _work(self, task) -> None:
         try:
-            await run_research(self.services, self.case_id, task)
+            if self.wf.research_transport == "a2a":   # delegate over the Agent2Agent protocol
+                from ..api.a2a import research_client
+
+                await research_client(self.services).run_task(self.case_id, task)
+            else:
+                await run_research(self.services, self.case_id, task)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - reported to the supervisor
-            self.store.update_task(self.case_id, task.id, status="failed", error=f"{type(exc).__name__}: {exc}"[:500])
-            self.emit("error", f"{task.id} failed: {type(exc).__name__}: {exc}", stage="investigating")
+            from ..llm import describe_error
+
+            self.store.update_task(self.case_id, task.id, status="failed", error=describe_error(exc)[:500])
+            self.emit("error", f"{task.id} failed: {describe_error(exc)}", stage="investigating")
 
     async def _wait_any(self) -> None:
-        await asyncio.wait(list(self.running.values()), return_when=asyncio.FIRST_COMPLETED)
+        """Wait for a research task to finish; meanwhile apply the user's closures, wrap-up and the budget."""
+        while self.running:
+            done, _ = await asyncio.wait(list(self.running.values()), timeout=POLL_S,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if done:
+                break
+            self._apply_closures()
+            if self._stop_reason() is not None:
+                break
         self._collect()
 
     async def _drain(self) -> None:

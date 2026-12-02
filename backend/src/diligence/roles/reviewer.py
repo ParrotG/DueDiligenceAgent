@@ -14,6 +14,7 @@ from ..llm import model_settings
 from ..schemas import ReviewerTurn, ReviewRecord
 from .board import ask_user, board_digest, reviews_block
 from .context import AgentContext
+from .examples import examples_for
 from .prompts import REVIEWER, build_instructions
 from .runner import run_agent
 from .tools import RESEARCH_TOOLS, list_my_references
@@ -24,7 +25,9 @@ REVIEWER_TOOLS = [t for t in RESEARCH_TOOLS if t is not list_my_references] + [a
 def build_reviewer_agent(settings) -> Agent[AgentContext]:
     return Agent[AgentContext](
         name="reviewer",
-        instructions=build_instructions(REVIEWER, language=settings.workflow.report_language),
+        instructions=build_instructions(REVIEWER, extra=examples_for("reviewer", settings),
+                                        language=settings.workflow.report_language,
+                                        max_items=settings.workflow.reviewer_max_items or 5),
         model=settings.llm.model_for("reviewer"),
         model_settings=model_settings(settings, "reviewer"),
         tools=list(REVIEWER_TOOLS),
@@ -49,7 +52,7 @@ async def run_review(services, case_id: str, round_no: int, reason: str, recent:
     ctx = AgentContext.for_role(services, case_id, role="reviewer", stage="investigating", task_id=f"R{round_no}")
     agent = build_reviewer_agent(services.settings)
     turn: ReviewerTurn = await run_agent(ctx, agent, reviewer_input(services, case_id, reason, recent),
-                                         max_turns=services.settings.workflow.reviewer_max_turns,
+                                         max_turns=services.workflow_for(case_id).reviewer_max_turns,
                                          salvage_turns=0)
     for vid in turn.resolved_reviews:
         v = store.get_item(case_id, vid.strip())
@@ -57,6 +60,12 @@ async def run_review(services, case_id: str, round_no: int, reason: str, recent:
             v.status = "addressed"
             v.response = v.response or "resolved (reviewer)"
             store.save_item(case_id, "review", v)
+    limit = services.workflow_for(case_id).reviewer_max_items
+    items = sorted(turn.items, key=lambda i: not i.blocking)
+    if limit and len(items) > limit:
+        ctx.emit("warning", f"reviewer: {len(items) - limit} comment(s) over the limit of {limit} dropped")
+        items = items[:limit]
+    turn.items = items
     for item in turn.items:
         rec = ReviewRecord(id=store.new_board_id(case_id, "review"), round=round_no, target=item.target.strip(),
                            kind=item.kind, comment=item.comment.strip(), suggestion=item.suggestion.strip(),

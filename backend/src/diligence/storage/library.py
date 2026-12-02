@@ -83,7 +83,11 @@ class DocumentLibrary:
     # ------------------------------------------------------------------ add
     def add(self, case_id: str, doc: FetchedDocument, added_by: str = "") -> tuple[SourceRecord, bool]:
         """Archive a fetched document. Returns ``(record, is_new)``; duplicates
-        (same URL or identical text) return the existing record."""
+        (same URL or identical text) return the existing record.
+
+        With the injection firewall on (``guardrails.injection_scan``), suspected prompt-injection
+        passages are cut out of the text first; the findings go to ``<S#>.flags.json`` and the
+        source's ``flags``, which the reading tools and the UI show."""
         existing = self.store.find_source(case_id, url=doc.url, content_hash=doc.content_hash)
         if existing is None and doc.final_url != doc.url:
             existing = self.store.find_source(case_id, url=doc.final_url)
@@ -91,6 +95,9 @@ class DocumentLibrary:
             return existing, False
         source_id = self.store.next_id(case_id, "S")
         folder = self._dir(case_id)
+        flags, findings = self._screen(doc)
+        if findings:
+            (folder / f"{source_id}.flags.json").write_text(json.dumps(findings, ensure_ascii=False, indent=1), "utf-8")
         text_path = folder / f"{source_id}.txt"
         text_path.write_text(doc.text, "utf-8")
         if doc.links:
@@ -115,6 +122,7 @@ class DocumentLibrary:
             pages=doc.pages,
             links=len(doc.links),
             added_by=added_by,
+            flags=flags,
         )
         (folder / f"{source_id}.json").write_text(
             rec.model_dump_json(indent=2), "utf-8"
@@ -125,6 +133,26 @@ class DocumentLibrary:
             (case_id, source_id, rec.title, doc.text),
         )
         return rec, True
+
+    def _screen(self, doc: FetchedDocument) -> tuple[str, list[dict]]:
+        """Injection firewall: clean ``doc.text`` in place; return (flags, findings)."""
+        g = self.settings.guardrails
+        if not (g.enabled and g.injection_scan):
+            return "", []
+        from ..safety.injection import scan
+
+        result = scan(doc.text)
+        findings = [{"kind": f.kind, "excerpt": f.excerpt} for f in result.findings]
+        if doc.hidden_removed:
+            findings.insert(0, {"kind": "hidden_html", "excerpt": f"{doc.hidden_removed} hidden element(s) dropped"})
+        if not result.findings:  # hidden menus etc. are common: dropping them is not a finding
+            return "", []
+        doc.text = result.text
+        return "injection: " + result.summary(), findings
+
+    def findings(self, case_id: str, source_id: str) -> list[dict]:
+        path = self._dir(case_id) / f"{source_id}.flags.json"
+        return json.loads(path.read_text("utf-8")) if path.exists() else []
 
     # ----------------------------------------------------------------- read
     def links(self, case_id: str, source_id: str) -> list[dict]:

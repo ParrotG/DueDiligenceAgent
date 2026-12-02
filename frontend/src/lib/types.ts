@@ -22,7 +22,26 @@ export interface CaseSummary {
   report_version: number | null;
   report_status: string | null;
   archived: boolean;
-  options: { auto?: boolean };
+  options: { auto?: boolean; depth?: string; token_budget?: number };
+  budget: BudgetInfo;
+  refusal: { category: string; reason: string } | null;   // set when the request guardrail refused the case
+}
+
+export interface BudgetInfo {
+  used: number;
+  budget: number;            // 0 = unlimited
+  phase: "ok" | "wrap_up" | "exhausted";
+  wrap_up_requested: boolean;
+  depth: string;
+  estimate: number;          // typical tokens of the depth preset
+  stopped_by: "user" | "budget" | null;
+}
+
+export interface DepthPresets {
+  default: string;
+  token_budget: number;
+  budget_wrap_up: number;
+  presets: Record<string, { estimate_tokens: number; max_research_tasks: number; researcher_max_turns: number }>;
 }
 
 export interface StageInfo {
@@ -195,6 +214,7 @@ export interface Source {
   pages: number;
   links: number;
   added_by: string;
+  flags: string;             // guardrail findings, e.g. "injection: override x1"
   ref: number | null;
 }
 
@@ -338,6 +358,8 @@ export interface Lesson {
   text: string;
   when: string;
   why: string;
+  example_before: string;    // worked example (few-shot) shown to the agents
+  example_after: string;
   origin: "user" | "inferred";
   status: "proposed" | "active" | "rejected" | "retired";
   evidence: LessonEvidence[];

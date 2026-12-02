@@ -134,6 +134,10 @@ async def test_editor_nominates_and_curator_files_it(services):
     # the quote is in the user's revision request and says "from now on" -> global at once
     assert lesson.scope == "global" and lesson.origin == "user" and lesson.status == "active"
     assert set(lesson.roles) == {"synthesizer", "editor"}
+    # the worked example travels with the lesson into the prompts (few-shot)
+    assert lesson.example_after == "Elevated risk: disclosed issues [1]."
+    block = services.memory.prompt_block("synthesizer", case_id)
+    assert 'write: "Elevated risk: disclosed issues [1]."' in block and "instead of:" in block
     # the same wish again updates the lesson instead of adding a duplicate
     out = await orch.advance(case_id, {"action": "revise", "instructions": wish})
     await services.memory.wait_idle()

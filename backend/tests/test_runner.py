@@ -176,7 +176,7 @@ class SearchingModel(Model):
         if self.outputs and "Research phase is over" in self.outputs[-1]:
             out = [assistant_message(json.dumps(REPORT))]
         else:
-            out = [function_call("web_search", {"query": "acme T1", "news": False, "recent": ""}, call_id=f"s{self.n}")]
+            out = [function_call("web_search", {"query": f"acme T1 {self.n}", "news": False, "recent": ""}, call_id=f"s{self.n}")]
         return ModelResponse(output=out, usage=Usage(requests=1, total_tokens=10), response_id=None)
 
     def stream_response(self, *a, **k):

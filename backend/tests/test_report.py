@@ -153,8 +153,8 @@ def test_normalise_image_rejects_garbage():
 def test_vision_mode_resolution(tmp_path):
     s = Settings(storage={"data_dir": str(tmp_path)}, llm={"api_key": "k", "vision": {"mode": "native"}})
     assert effective_mode(s) == "tool"  # chat_completions drops tool-output images
-    s2 = Settings(storage={"data_dir": str(tmp_path)}, llm={"api_key": "k", "api": "litellm", "vision": {"mode": "native"}})
-    assert effective_mode(s2) == "native" and build_vision(s2).backend.transport == "litellm"
+    s2 = Settings(storage={"data_dir": str(tmp_path)}, llm={"api_key": "k", "api": "responses", "vision": {"mode": "native"}})
+    assert effective_mode(s2) == "native" and build_vision(s2).backend.transport == "chat_completions"
     s3 = Settings(storage={"data_dir": str(tmp_path)}, llm={"api_key": "k", "vision": {"mode": "off"}})
     assert build_vision(s3) is None
     v = build_vision(Settings(storage={"data_dir": str(tmp_path)}, llm={"api_key": "k", "model": "m",

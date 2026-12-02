@@ -48,6 +48,7 @@ class CaseStatus:
     AWAIT_REVIEW = "await_report_review"
     DONE = "done"
     FAILED = "failed"
+    REFUSED = "refused"          # the request guardrail refused the request
 
 
 BOARD_KINDS: dict[str, tuple[str, type[BaseModel]]] = {
@@ -185,12 +186,12 @@ class CaseStore:
     def insert_source(self, rec: SourceRecord) -> None:
         self.db.execute(
             """INSERT INTO sources(case_id, id, url, final_url, title, site, published, fetched_at,
-               method, content_hash, tier, path, chars, author, pages, links, added_by)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               method, content_hash, tier, path, chars, author, pages, links, added_by, flags)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 rec.case_id, rec.id, rec.url, rec.final_url, rec.title, rec.site, rec.published,
                 rec.fetched_at, rec.method, rec.content_hash, rec.tier, rec.path, rec.chars,
-                rec.author, rec.pages, rec.links, rec.added_by,
+                rec.author, rec.pages, rec.links, rec.added_by, rec.flags,
             ),
         )
 
@@ -418,14 +419,29 @@ class CaseStore:
             (case_id, json.dumps(messages, ensure_ascii=False, default=str), utcnow()),
         )
 
+    # ------------------------------------------------------------------ search log
+    def logged_search(self, case_id: str, key: str) -> dict | None:
+        row = self.db.query_one("SELECT agent, results, ts FROM search_log WHERE case_id=? AND query=?", (case_id, key))
+        return dict(row) if row else None
+
+    def log_search(self, case_id: str, key: str, agent: str, results: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO search_log(case_id, query, agent, results, ts) VALUES (?,?,?,?,?)",
+                        (case_id, key, agent, results, utcnow()))
+
+    def recent_searches(self, case_id: str, limit: int = 30) -> list[dict]:
+        rows = self.db.query("SELECT query, agent FROM search_log WHERE case_id=? ORDER BY ts DESC LIMIT ?",
+                             (case_id, limit))
+        return [dict(r) for r in rows]
+
     # ------------------------------------------------------------------ cases (admin)
     def delete_case(self, case_id: str) -> None:
         tables = ("scopes", "tasks", "sources", "refs", "board", "figures", "assets", "reports", "annotations",
-                  "chat_threads", "interrupts", "events", "llm_runs")
+                  "chat_threads", "interrupts", "events", "llm_runs", "chunks", "chunk_index", "search_log")
         with self.db.transaction() as conn:
             for t in tables:
                 conn.execute(f"DELETE FROM {t} WHERE case_id=?", (case_id,))
             conn.execute("DELETE FROM source_fts WHERE case_id=?", (case_id,))
+            conn.execute("DELETE FROM chunk_fts WHERE case_id=?", (case_id,))
             conn.execute("DELETE FROM spans WHERE case_id=?", (case_id,))
             conn.execute("DELETE FROM cases WHERE id=?", (case_id,))
         from .lessons import LessonStore

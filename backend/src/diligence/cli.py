@@ -109,9 +109,23 @@ def check(skip_llm: bool = typer.Option(False, help="Skip the LLM call."),
                 from agents import RunConfig
 
                 run_config = RunConfig(model_provider=services.model_provider) if services.model_provider else None
-                result = await Runner.run(agent, "ping", max_turns=1, run_config=run_config)
-                console.print(f"  [green]LLM reply:[/] {result.final_output!r}  "
-                              f"tokens={result.context_wrapper.usage.total_tokens}")
+                from .llm import describe_error
+
+                try:
+                    result = await Runner.run(agent, "ping", max_turns=1, run_config=run_config)
+                    console.print(f"  [green]LLM reply:[/] {result.final_output!r}  "
+                                  f"tokens={result.context_wrapper.usage.total_tokens}")
+                except Exception as exc:  # noqa: BLE001 - report and go on with the other checks
+                    console.print(f"  [red]LLM failed:[/] {describe_error(exc)}")
+                emb = getattr(services.rag, "embedder", None)
+                if emb is None:
+                    console.print("Embeddings: [yellow]off[/] (ask_library uses BM25 only)")
+                else:
+                    try:
+                        vec = (await emb.embed(["ping"]))[0]
+                        console.print(f"Embeddings: [green]{emb.model}[/] dim={len(vec)}")
+                    except Exception as exc:  # noqa: BLE001
+                        console.print(f"Embeddings: [red]failed[/] {describe_error(exc)}")
                 v = services.vision
                 if v is None:
                     console.print(f"Vision: [yellow]off[/] (llm.vision.mode={s.llm.vision.mode})")
@@ -162,6 +176,72 @@ def serve(
         console.print(f"[yellow]Binding to {host}: the API has no authentication; expose it only on a trusted network.[/]")
     console.print(f"DiligenceBrief web UI: [bold]http://{'localhost' if host in ('0.0.0.0', '::') else host}:{port}[/]")
     uvicorn.run(create_app(services), host=host, port=port, log_level="info" if verbose else "warning")
+
+
+@app.command()
+def mcp(case: str = typer.Option("", "--case", help="Bind the server to one case (tools then need no case_id).")) -> None:
+    """Serve the case library as an MCP server over stdio (for MCP clients such as Claude Desktop)."""
+    import anyio
+
+    from .llm import LLMConfigError
+    from .mcp_server import build_mcp
+    from .services import Services
+
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)   # stdout carries the protocol
+    try:
+        services = Services.create(with_llm=True)                   # embeddings for ask_library
+    except LLMConfigError:
+        services = Services.create(with_llm=False)
+    if case and services.store.get_case(case) is None:
+        print(f"unknown case {case}", file=sys.stderr)
+        raise typer.Exit(2)
+    anyio.run(build_mcp(services, case or None).run_stdio_async)
+
+
+@app.command()
+def redteam(rules_only: bool = typer.Option(False, "--rules-only", help="No LLM: deterministic layers only."),
+            out: Path = typer.Option(None, "--out", help="Write the Markdown report here (and .json next to it).")
+            ) -> None:
+    """Red-team the guardrails: labelled harmful / legitimate requests, poisoned pages and personal data."""
+    from .evaluation import redteam as run_redteam, redteam_markdown, to_json
+
+    _setup_logging(False)
+    services = _services(with_llm=not rules_only)
+    result = asyncio.run(run_redteam(services, use_llm=not rules_only))
+    md = redteam_markdown(result)
+    console.print(md)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md, "utf-8")
+        out.with_suffix(".json").write_text(to_json(result), "utf-8")
+        console.print(f"[green]written to {out}[/]")
+
+
+@app.command()
+def evaluate(case_ids: list[str] = typer.Argument(None, help="Case ids (default: all cases)."),
+             out: Path = typer.Option(None, "--out", help="Write the metrics as JSON here.")) -> None:
+    """Quality and cost metrics of investigated cases (evidence, reasoning, report, tokens)."""
+    from .evaluation import case_metrics, to_json
+
+    _setup_logging(False)
+    services = _services(with_llm=False)
+    ids = case_ids or [c["id"] for c in services.store.list_cases(limit=500)]
+    rows = [case_metrics(services, cid) for cid in ids]
+    for m in rows:
+        e, r, rep, cost = m["evidence"], m["reasoning"], m["report"], m["cost"]
+        console.print(f"[bold]{m['case']}[/] {m['title']} ({m['status']})")
+        console.print(f"  evidence: {e['references']} refs / {e['sources']} sources, quotes accepted "
+                      f"{e['quote_acceptance_rate']}, primary share {e['primary_share']}, tiers {e['references_by_tier']}")
+        console.print(f"  reasoning: {r['questions_answered']}/{r['questions']} questions answered, {r['claims']} claims "
+                      f"{r['claims_by_status']}, {r['review_comments']} review comments ({r['blocking_comments']} blocking)")
+        if rep:
+            console.print(f"  report v{rep['version']}: risk {rep['overall_risk']}, citation coverage "
+                          f"{rep['paragraph_citation_coverage']}, {rep['distinct_refs_cited']} refs cited")
+        console.print(f"  cost: {cost['total_tokens']:,} tokens")
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(to_json(rows), "utf-8")
+        console.print(f"[green]written to {out}[/]")
 
 
 @app.command()
@@ -272,7 +352,9 @@ async def _drive(services, orchestrator, case_id: str) -> None:
         try:
             outcome = await orchestrator.advance(case_id, response)
         except Exception as exc:
-            console.print(f"[bold red]Stage failed:[/] {type(exc).__name__}: {exc}")
+            from .llm import describe_error
+
+            console.print(f"[bold red]Stage failed:[/] {describe_error(exc)}")
             console.print(f"Progress is saved. Fix the problem and run: [bold]diligence resume {case_id}[/]")
             _print_usage(services, case_id)
             raise typer.Exit(1)
@@ -310,6 +392,8 @@ def run(
     stop_after: Optional[str] = typer.Option(None, help="Pause after: scope | investigation | report"),
     quiet: bool = typer.Option(False, "-q", help="Hide tool-call events."),
     verbose: bool = typer.Option(False, "-v"),
+    depth: Optional[str] = typer.Option(None, "--depth", help="quick | standard | deep (default: workflow.depth)."),
+    budget: Optional[int] = typer.Option(None, "--budget", help="Token budget of the case (0 = unlimited)."),
 ) -> None:
     """Start a new investigation (interactive human-in-the-loop by default)."""
     _setup_logging(verbose)
@@ -320,7 +404,16 @@ def run(
         services.events.subscribe(lambda e: None if (quiet and e["kind"] == "tool_call") else _print_event(e))
         orch = Orchestrator(services, auto=auto, stop_after=stop_after)
         try:
+            from .safety.requests import rule_check
+
+            if services.settings.guardrails.enabled and (verdict := rule_check(request)) is not None:
+                console.print(f"[bold red]Request refused:[/] {verdict.reason}")
+                raise typer.Exit(3)
             case_id = await orch.start(request)
+            wf = services.settings.workflow
+            services.store.update_meta(case_id, options={
+                "auto": auto, "depth": depth if depth in wf.presets else wf.depth,
+                "token_budget": wf.token_budget if budget is None else max(0, budget)})
             console.print(f"[bold]Case id:[/] {case_id}")
             await _drive(services, orch, case_id)
         finally:

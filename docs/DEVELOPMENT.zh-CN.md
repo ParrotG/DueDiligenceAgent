@@ -22,26 +22,31 @@
 
 ```
 Web UI (React, frontend/) ──AG-UI/SSE + REST──► FastAPI (api/)：RunManager 后台运行、LiveHub 实时事件
+MCP 客户端 ──/mcp (streamable HTTP)──► mcp_server.py（案件库，只读）   A2A 客户端 ──/a2a──► api/a2a.py（研究代理）
 CLI (Typer) ─────────────────────────────────┐        │
                                              ▼        ▼
                      Orchestrator (workflow/orchestrator.py, 持久化状态机)
+                       ├─ 请求护栏 (safety/requests.py，clarify 的 input guardrail)
                        └─ Investigation (workflow/investigation.py)：supervisor 回合 + 并行研究任务 + reviewer
+                          （深度预设、token 预算与收尾：workflow/budget.py）
                    │  每个阶段调用一个/一组 agent（roles/*）
                    ▼
               run_agent (roles/runner.py): 统一运行包装
-                   │  实时 token 计数 / 事件 hook / 瞬时错误重试与续跑 / max_turns 兜底 / 输出错误重试
+                   │  实时 token 计数 / 事件 hook / 上下文压缩 / 瞬时错误重试与续跑 / max_turns 兜底 / 输出错误重试
                    ▼
               OpenAI Agents SDK (Runner, Agent, SandboxAgent)
                    │ function tools (roles/tools.py, roles/board.py, roles/report_tools.py)
                    ▼
   web/ (search, fetch, pdf)   storage/ (CaseStore, DocumentLibrary)   references.py   sandbox/ (Docker 容器)
-  report/ (图表、引用、HTML 模板/PDF)   vision.py (多模态通用接口)
+  report/ (图表、引用、HTML 模板/PDF)   vision.py (多模态通用接口)   rag.py (分块、向量、混合检索)
+  safety/ (请求护栏、注入防火墙、PII 脱敏、报告证据检查)   evaluation.py (红队与案件指标)
                    ▼
   SQLite: data/cases.db   data/cases/<id>/ (文档库、报告、图表、工作区)
 ```
 
 `Services`（`services.py`）是依赖容器：settings、db、store、library、searcher、fetcher、events、sandbox、
-`live`（实时事件中心）、可选的 `model_provider`（测试时注入假模型）和 `vision`。`reconfigure()` 用于网页修改设置后
+`live`（实时事件中心）、`memory`、`rag`（检索器）、可选的 `model_provider`（测试时注入假模型）、`vision` 和
+`a2a_transport`（测试时让 A2A 客户端走进程内应用），以及 `workflow_for(case_id)`（叠加深度预设和预算后的案件工作流设置）。`reconfigure()` 用于网页修改设置后
 重建与设置绑定的组件（数据库、事件总线和事件中心保持不变）。所有 agent 通过 `AgentContext`（`roles/context.py`）拿到它。
 
 ## 3. 工作流与状态机
@@ -61,8 +66,9 @@ new → clarifying → await_scope_confirmation ─confirm→ investigating（su
                                      ─research→ 问题加入看板 → investigating → 重写报告
 ```
 
-- `Orchestrator.start(request)`：建案，把用户请求作为 clarify 对话的第一条消息（不再有 intake 路由，
-  越界请求由 clarify 代理在对话中说明）。
+- `Orchestrator.start(request)`：建案，把用户请求作为 clarify 对话的第一条消息。
+- 请求护栏（见 4.3）作为 clarify 代理的 SDK input guardrail（阻塞模式）运行：被拒绝的请求不会进入 clarify，
+  案件状态变为 `refused`，`meta.refusal` 记录类别和理由；明显的情况在 API 建案时就由规则直接拒绝（HTTP 422）。
 - `Orchestrator.advance(case_id, response=None)`：一直运行到需要人工输入、`stop_after` 暂停或完成。
   每个阶段结果都已落库，因此任意时刻中断后可 `resume`。
 - `auto=True` 时自动通过所有检查点；`config.toml [workflow]` 中 `confirm_scope/review_report` 可单独关闭。
@@ -79,20 +85,31 @@ new → clarifying → await_scope_confirmation ─confirm→ investigating（su
 │      工具：spawn_research / close_research / set_answer / add_question / record_claim / respond_review
 │      + 只读工具（search_references、read_reference、read_source、find_in_source、read_pdf_pages）
 │      输出 SupervisorTurn：summary、plan、next = wait | review | finish
-│   next=review/finish，或已完成 review_every_tasks 个任务 → reviewer（研究任务在后台继续）
+│   回合开始前：预算用尽 → 停止研究并结束；用户要求收尾 → 停止研究，supervisor 再跑最后一个回合后结束
+│   next=review/finish，中期（完成约一半 max_research_tasks 时，一次），或每 review_every_tasks 个任务 → reviewer
+│      reviewer 每次最多 reviewer_max_items 条意见（blocking 优先），只有 blocking 意见需要 supervisor 回应，
+│      其余作为注意事项交给报告撰写代理
 │      finish：reviewer ready，或没有未解决的 blocking 意见，或已被拦截 max_finish_reviews 次 → 结束
 │              否则把“先解决 blocking 意见”作为新消息，进入下一回合
 │   启动排队任务（max_parallel_research 个并行）
-│   等任意一个任务完成 → 它的研究报告（回答、引用摘要、线索、未解决问题）成为下一回合的新消息
+│   等任意一个任务完成（每 POLL_S=2 秒检查一次用户关闭的任务、收尾请求和预算）
+│      → 它的研究报告（回答、引用摘要、线索、未解决问题）成为下一回合的新消息
 └──────────────────────────────────────────────────────────────────────────────
 ```
 
 - 状态（回合数、supervisor 的计划、尚未送达的新消息、距上次审查完成的任务数等）保存在 `meta.investigation`，
   中断后从原处继续；之前处于 running 的任务重新排队。
 - supervisor 每个回合都是全新的运行，只看看板摘要，计划靠 `plan` 字段跨回合传递，因此上下文不会随调查增长。
-- Token 不设上限，只做监控和显示（早期版本的参考预算和预算检查点已删除：预算只能在回合之间检查，正在运行的研究任务
-  每个可用数十万 token，实际无法守住上限）。规模由 `max_research_tasks`（给 supervisor 的参考任务数）、`supervisor_max_rounds`
-  和各代理的回合/搜索/抓取上限控制。旧版本留下的 `await_budget_decision` 状态在 `advance()` 时自动回到 investigating。
+- **深度与预算（用户可控，`workflow/budget.py`）**：每个案件在 `meta.options` 中保存 `depth`（quick / standard / deep）和
+  `token_budget`。`Services.workflow_for(case_id)` 把深度预设（`[workflow.presets.*]`：参考任务数、回合、研究代理回合、
+  搜索/抓取预算、审查频率与意见上限）和案件自己的设置叠加到全局 `[workflow]` 上；`Investigation.wf` 每次读取，所以运行中修改立即生效。
+  预算按案件累计 token 判断：达到 `budget_wrap_up`（默认 80%）后 `spawn_research` 拒绝派发、supervisor 输入中提示收尾；
+  达到 100% 时停止所有研究并直接写报告（`meta.stopped_by = "budget"`）。用户点“Wrap up”（`control` 的 `wrap_up` 或助手的
+  `control_run`）时 `meta.wrap_up = True`：研究立即停止，supervisor 跑最后一个回合整理回答和论断，不再审查，然后写报告
+  （`stopped_by = "user"`）。报告撰写代理会在 information_gaps 中说明提前结束留下的未核实问题。等待研究任务时每 2 秒检查一次，
+  所以收尾和预算不必等任务结束。旧版本留下的 `await_budget_decision` 状态在 `advance()` 时自动回到 investigating。
+- 用户干预：`POST /cases/{id}/tasks/{T#}/close` 关闭任务（参考文献保留，supervisor 收到“不要重开”）；
+  `POST /cases/{id}/supervisor_note` 给 supervisor 留言（下一回合送达）。
 - 兜底：超过 `supervisor_max_rounds` 或连续 3 回合既无运行任务也不派发时直接结束调查。
 
 ### 3.2 HITL 协议（CLI 与 Web 共用）
@@ -175,6 +192,24 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 5. **用户可见、可控**：顶栏的 Memory 对话框（筛选范围/角色/状态、批准或拒绝提议、编辑、在本案与全部调查之间切换、退役/恢复、删除、
    新增、导出/导入 JSON、证据与变更历史、本案的提名及 curator 的处理结果）；右栏“Learned in this case”卡片列出等待批准的条目；
    左栏案件行显示待批准数量。删除案件时一并删除本案记录和提名，全局记录保留。
+6. **少样本示例**：
+   - 静态示例（`roles/examples.py`，`memory.few_shot`）：supervisor、研究代理、reviewer、报告撰写代理、editor 各有一两个
+     “弱 vs 强”的简短对照示例（任务分解与假设检验链、来源评估、blocking 与非 blocking 意见、指控措辞与 unverified 风险、edit 与 rewrite），
+     通过 `build_instructions(extra=...)` 附在角色提示词之后；
+   - 学到的示例：`LessonRecord` / `LessonNote` 有 `example_before` / `example_after`。`note_lesson` 可附上“改前/改后”（editor 提示词要求在
+     用户修订时附上旧文本和新文本），门控按提名把示例带入记录；注入时显示为 `Example – instead of: "…" – write: "…"`。
+     用户可在 Memory 对话框中查看和编辑示例。curator 不需要输出示例字段（避免加重结构化输出），由代码从提名复制。
+
+### 4.3 护栏（`safety/`）
+
+| 位置 | 实现 | 说明 |
+|---|---|---|
+| 输入：请求 | `safety/requests.py` | `rule_check`：意图限定的确定性规则（私人住址/私人联系方式、跟踪/人肉/施压、入侵、规避制裁/AML、改写系统规则），API 建案时直接 422；`classify_request`：结构化分类器（`RequestVerdict`：category、decision、reason，模型为 `role_models.guardrail`），作为 clarify 的 `input_guardrail(run_in_parallel=False)`；被拒类别即使模型给出 allow 也拒绝；用量记入 `llm_runs` 和案件 token |
+| 网页输入 | `safety/injection.py`、`web/fetch.py`、`storage/library.py` | `strip_hidden_html` 在 Trafilatura 抽取前删除隐藏元素和注释；`scan` 在入库前把“对 AI 说话”的段落（覆盖指令、伪造 system/assistant 标签、工具调用语法、要求评为低风险/不提负面信息、要求泄露提示词）、不可见字符和长编码串替换为可见标记；来源 `flags` 记录发现，`S#.flags.json` 保存证据；阅读工具（fetch_page、read_source、find_in_source、read_pdf_pages、ask_library）附 GUARDRAIL 提示，界面标红。被删内容不在存档里，因此不可能被引用 |
+| 输出 | `safety/pii.py`、`safety/__init__.py`、`references.py`、`workflow/orchestrator.py` | 参考文献摘录在存储时脱敏（引文先按原文核实，存档保持原样）；报告在渲染检查后由 `output_guardrails` 脱敏（私人邮箱，角色邮箱如 ir@ 保留；电话；NRIC/FIN、SSN、身份证号、英国 NINO；Luhn 校验的卡号；“住在/住址”后的地址），并做证据检查（无引用的关键风险、无引用的长章节），结果写入 `guardrail` 事件 |
+
+红队评测：`diligence redteam` 用带标签的真实化输入（20 条请求、8 段网页、3 段个人信息文本）测试三层护栏，结果写到
+`docs/evaluation/redteam.md`（最近一次：有害请求 11/11 拒绝，其中规则 6、分类器 5；正常请求 9/9 通过；注入页面 5/5 发现；正常文本 3/3 通过；PII 3/3）。
 
 ## 5. 运行包装 `run_agent`
 
@@ -185,6 +220,10 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 - Gemini 的 OpenAI 兼容接口在流式响应中给并行工具调用的 `index` 为空（每个调用 id 不同），SDK 会把它们合并成一个参数拼接的调用，
   下一次请求随即 400。`llm.fix_streamed_tool_call_indexes` 包装默认客户端的 `chat.completions.create`，按 id 补上 index（有 index 的服务商不受影响）。
   每次运行结束后另写一行 `llm_runs` 明细，按 agent 汇总显示在概览页。
+- **上下文压缩**：`RunConfig.call_model_input_filter = _compaction_filter(settings)`。每次调用模型前，`compact_history`
+  把不在最新 `llm.compact_keep_outputs`（默认 6）个之内、且长于 `compact_min_chars`（默认 1200）的工具输出截成前 300 字符 + 说明
+  （“可再次调用工具取回”）；历史本身不变，因此每次请求的前缀稳定。节省量写入 `compaction` 事件。动机：真实案件中研究代理占全部 token 的
+  74–84%，单次请求平均输入 3–10 万 token，主要是重复发送已读过的页面。
 - 瞬时错误分两层处理：
   1. `llm.model_settings` 为所有角色设置 SDK 官方的 `ModelSettings.retry`（`ModelRetrySettings`：网络错误/超时、
      408/409/429/5xx、服务端 retry-after，指数退避，次数 `llm.retry_attempts`）。SDK 只在流还没有输出时重试。
@@ -200,14 +239,16 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
 
 ## 6. 存储
 
-`storage/db.py` 中有完整 schema（版本 5；新增表自动创建，原先预留的空表 `learnings` 被删除）。主要表：
+`storage/db.py` 中有完整 schema（版本 6；新增表自动创建，新增列由 `ADDED_COLUMNS` 在启动时 `ALTER TABLE` 补上）。主要表：
 
 | 表 | 说明 |
 |---|---|
 | `cases` | 案件；`status`、`total_tokens`、`counters`（S/R/T/Q/C/V/U/G/N 编号）、`meta`（clarify 对话、`investigation` 循环状态、修订说明、版式检查结果等） |
 | `scopes` / `reports` | 带版本号；`scopes.confirmed`、`reports.status` |
 | `tasks` | 研究任务（`ResearchTask`）、结果（`ResearchReport`）、本任务记录/扩展的参考文献编号、错误 |
-| `sources` + `source_fts` | 文档库元数据（含 author、PDF 页数、链接数）+ FTS5 全文索引 |
+| `sources` + `source_fts` | 文档库元数据（含 author、PDF 页数、链接数、`flags` 护栏发现）+ FTS5 全文索引 |
+| `chunks` / `chunk_index` / `chunk_fts` | 检索块（位置、页码、float32 向量）、每个来源的索引状态与模型、块级 BM25 |
+| `search_log` | 案件内已运行的搜索及结果（代理间共享） |
 | `refs` | 参考文献（每个来源一条，`n` 为案件内编号；摘录与评估存在 JSON 中） |
 | `board` | 看板条目：question（Q#）、claim（C#）、review（V#）、user_question（U#），按 kind 存 JSON |
 | `figures` / `assets` | 图表（G#，按报告版本，draft/selected/rejected，`refs` 为数据来源）、外部图片与截图（A#） |
@@ -235,8 +276,26 @@ Source(S#: 存档全文、链接、PDF 原件、元数据、来源分级)
   - `list_links(source_id, keywords, scope)`：按锚文本和 URL 路径对链接打分排序，区分站内/站外，标注已存档的链接；
   - `read_pdf_pages(source_id, pages)`：按页读取（每次最多 4 页）；`find_in_source` 的结果对 PDF 标出页码；
   - `view_pdf_page(source_id, page, question)`：把页面渲染成图片交给视觉模型（tool 模式返回文字描述，native 模式直接把图片给代理）；
-  - `record_reference`、`read_reference`、`search_references`、`list_my_references`：参考文献库。
+  - `record_reference`、`read_reference`、`search_references`、`list_my_references`：参考文献库；
+  - `web_search` 的结果按案件共享（`search_log` 表，键 = 规范化查询 + news + 时间范围）：别的代理已经搜过的查询直接返回缓存结果，
+    不占搜索预算；研究代理的输入列出其他代理搜过的查询；
+  - `ask_library(question, source_id, k)`：语义 + 关键词检索（见下）。
 - Playwright 只在需要时启动，整个进程共享一个浏览器实例；启动失败后本次进程内不再尝试。
+- 注入防火墙（`Fetcher.strip_hidden`、`DocumentLibrary._screen`）：见 4.3。
+
+### 7.1 检索（agentic RAG，`rag.py`）
+
+- 分块：`document_spans` 对带页标记的 PDF 按页分块（块不跨页，每段只有一个页码），其余按 `rag.chunk_chars`（默认 1200）
+  在段落/句末切分，重叠 `overlap_chars`（200）。块的位置、页码和向量存在 `chunks`，文本进 FTS5 表 `chunk_fts`，
+  `chunk_index` 记录每个来源是否完成以及所用的 embedding 模型。
+- 向量：`Embedder` 经 OpenAI 兼容 `/embeddings`（Gemini `gemini-embedding-001`，`dimensions = 768`，每批 100 条；Gemini 返回的
+  `index` 为空，按顺序对应）；用量记入 `llm_runs`（agent=`embedding`，服务商不返回用量时按字符数估算），但不计入案件 token 总量和预算（预算衡量生成成本；
+  一份 400 页年报的向量化约 37 万 token，价格低得多）；同时最多 4 个请求并发，避免一次索引整个文档库时触发限流。
+- 索引时机：`fetch_page` 归档后 `Retriever.schedule` 立即同步建 BM25 块并在后台生成向量；检索前 `ensure` 等待待处理的索引
+  （最多 `index_timeout_s`）。向量失败时该来源只用关键词，10 分钟后再试。
+- 检索：BM25（去停用词）和余弦相似度各取 40 个候选，用 RRF（k = 60）融合，去掉同一来源中重叠的块，返回 top-k，并标明
+  命中方式（meaning / keywords / both）。按案件缓存归一化后的向量矩阵（向量数变化时重建）。
+- 实测（Hyflux 案件副本，35 个来源）：268 块的索引 1.7 秒，单次查询约 0.3 秒。
 
 ## 8. 执行沙箱与容器化（`sandbox/`、`docker-compose.yml`）
 
@@ -356,16 +415,12 @@ publishing（report/publisher.py）
 
 ### 9.4 多模态（通用接口）
 
-`vision.py::VisionService` 对上提供 `ask(images, prompt)`，对下有两种传输方式：
-
-| 传输方式 | 适用 | 说明 |
-|---|---|---|
-| `chat_completions` | DeepSeek、OpenAI、Gemini 的 OpenAI 兼容端点、Qwen-VL、vLLM … | user 消息中放 `image_url`（base64 data URL） |
-| `litellm` | Gemini 原生 API 等 | `litellm.acompletion`，由 LiteLLM 转为供应商原生格式 |
+`vision.py::VisionService` 对上提供 `ask(images, prompt)`，对下使用 OpenAI 兼容的 `/chat/completions`（user 消息中放 `image_url`，
+base64 data URL），适用于 OpenAI、Gemini 的 OpenAI 兼容端点、Qwen-VL、vLLM 等。
 
 `[llm.vision] mode`：
 - `tool`（默认）：图片单独发给视觉模型，agent 拿到文字审阅结果（`VERDICT: pass/revise` + 问题列表），结果写入 figure.review；
-- `native`：`inspect_figure` 直接返回 `ToolOutputImage`，由 agent 自己的模型看图。需要 `llm.api = responses` 或 `litellm`
+- `native`：`inspect_figure` 直接返回 `ToolOutputImage`，由 agent 自己的模型看图。需要 `llm.api = responses`
   （SDK 在 Chat Completions 的 tool 消息中会丢弃图片），否则自动降级为 `tool`；
 - `off`：只做确定性检查。
 
@@ -381,8 +436,8 @@ PDF 版面检查（`report.layout_review_pages`）。
 其中 illustrator 的 token 消耗较高（约 130 万，主要来自沙箱自由制图的多轮迭代），因此增加了 `report.max_custom_charts`，
 在提示词中写明回合预算，并把 `illustrator_max_turns` 下调到 24。
 
-**接入 Gemini（原生）**：`config.toml` 中设 `llm.api = "litellm"`、`llm.model = "gemini/<模型名>"`、`base_url = ""`、
-`llm.vision.mode = "native"`；`.env.local` 中 `DILIGENCE_LLM__API_KEY` 填 Gemini API key。结构化输出若遇到 schema 兼容问题，改用 `structured_output = "prompt"`。
+**接入 Gemini**：`base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"`、`api = "chat_completions"`、
+模型名不带前缀（如 `gemini-4-hydrogen`）；`.env.local` 中 `DILIGENCE_LLM__API_KEY` 填 Gemini API key。视觉用 `tool` 模式。
 
 ### 9.5 外部图片（保守策略，`report/images.py`）
 
@@ -490,13 +545,32 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
 |---|---|
 | `lib/live.ts` | 工作流连接：`HttpAgent` 附着、reducer（把 AG-UI 事件整理成 subagent 卡片、事件列表、状态）、断线重连、空闲时轮询、`resumeCheckpoint` |
 | `lib/store.ts` | zustand：当前案件、标签页、选中内容（focus，同时作为助手上下文）、实时状态 |
-| `components/layout/*` | 顶栏（状态、实时 token 用量、暂停/取消/继续）、左栏（案件与报告下载）、主栏标签、右栏 |
-| `components/interrupts/CheckpointCard.tsx` | 两种检查点：调查范围（主体概况、候选主体、目的、问题勾选/编辑/新增；一个意见框：“Revise scope” 交给 clarify 代理重拟，“Start investigation” 作为给调查者的说明）、报告审阅的各个动作（含渲染检查剩余问题） |
+| `components/layout/*` | 顶栏（状态、实时 token 用量与预算条、Wrap up、暂停/取消/继续）、左栏（案件与报告下载）、主栏标签、右栏 |
+| `components/DepthPicker.tsx` | 深度预设（quick / standard / deep，显示参考任务数和典型 token 用量，来自 `GET /api/depths`）+ token 预算；用于新建案件对话框和范围检查点 |
+| `components/interrupts/CheckpointCard.tsx` | 两种检查点：调查范围（主体概况、候选主体、目的、问题勾选/编辑/新增、深度与预算；一个意见框：“Revise scope” 交给 clarify 代理重拟，“Start investigation” 作为给调查者的说明）、报告审阅的各个动作（含渲染检查剩余问题） |
 | `components/interrupts/AgentQuestionsCard.tsx` | 代理提给用户的非阻塞问题（右栏，检查点下方）：回答或保留默认假设 |
 | `components/memory/*` | Memory 对话框（`MemoryDialog`）、单条记忆及其操作（`LessonItem`）、右栏待批准卡片（`MemoryCard`） |
 | `components/CiteText.tsx` | 把文字中的 `[n]` 渲染成可点击的引用（打开参考文献抽屉） |
 | `components/CopilotPanel.tsx` | 助手对话、工具调用展开、审批卡片 |
-| `views/*` | 概览（问题/论断/参考文献统计、token 用量、进度说明）、过程（agent 卡片 / 事件日志）、看板（问题与答案、论断、审查意见、研究任务）、参考文献（+ 抽屉：APA、摘录、评估、原文高亮）、图表、报告审阅、版本对比 |
+| `views/*` | 概览（问题/论断/参考文献统计、token 用量、进度说明、拒绝与提前结束的提示）、过程（agent 卡片 / 事件日志，含 guardrail、compaction 事件）、看板（问题与答案、论断、审查意见、研究任务；关闭任务、给 supervisor 留言）、参考文献（+ 抽屉：APA、摘录、评估、原文高亮；被注入防火墙处理过的来源标红）、图表、报告审阅、版本对比 |
+
+### 10.7 标准协议：MCP 与 A2A
+
+- **MCP**（`mcp_server.py`，MCP Python SDK 2.x 的 `MCPServer`）：只读的案件库工具 `list_cases`、`case_overview`、
+  `search_references`、`get_reference`、`search_library`、`ask_library`、`find_in_source`、`read_source`。
+  - streamable HTTP：`api/app.py` 挂载在 `/mcp`（`api.mcp_enabled`，无状态 + JSON 响应）；session manager 在单独的 asyncio 任务中运行
+    （其 cancel scope 不能跨任务）；保留 DNS rebinding 防护，只接受本机 Host/Origin（加上配置的 `api.host`）；
+  - stdio：`diligence mcp [--case <id>]`（日志写 stderr）；
+  - 进程内：`InProcessMCP`（继承 SDK 的 `_MCPServerWithClientSession`，`create_streams` 用 MCP 的内存流连接一个绑定到本案的服务端）。
+    案件助手在 `api.copilot_mcp = true` 时通过它获得看板、参考文献和来源工具（替代原来的同名函数工具），每次运行 `connect()` / `cleanup()`。
+- **A2A**（`api/a2a.py`，协议 0.3 的子集，JSON-RPC 2.0）：
+  - `GET /.well-known/agent-card.json`：Agent Card（名称、描述、`url = <base>/a2a`、能力、输入输出模式、技能 `research_question`）；
+  - `POST /a2a`：`message/send`（data 部分 `{case_id, task}`，或 contextId = 案件 id + text 部分为问题；新问题自动建任务；
+    阻塞执行 `run_research`，返回带 `research_report` artifact 的 Task）、`tasks/get`、`tasks/cancel`（已完成任务返回 -32002）；
+    状态映射 pending→submitted、running→working、done/partial→completed、failed→failed、cancelled→canceled；
+  - 客户端 `A2AResearchClient`：先读 Agent Card，再 `message/send`；调用方被取消时发送 `tasks/cancel`；远端失败抛出异常。
+    `workflow.research_transport = "a2a"` 时 `Investigation._work` 通过它委派研究任务（默认调用本服务自己的 `/a2a`，`api.a2a_url` 可指向其他部署）。
+    测试中 `Services.a2a_transport` 指向进程内的 ASGI 应用。
 
 ## 11. 配置
 
@@ -515,10 +589,17 @@ RUN_FINISHED 之前所有窗口必须关闭）。因此 `live.Subscription` 为�
   `search_budget`/`fetch_budget`（按角色设置单次运行的工具预算）、`report_language`。
 - `[fetch]`：`pdf_engine`（docling / pypdf）、`max_pdf_bytes`、`max_pdf_pages`、`max_pdf_chars`、`max_links`，其余见文件内注释。
 - `[llm.vision]`：见 9.4；`[report]`：输出格式（md/html/pdf）、纸张大小、是否运行 illustrator、图表/证据图/参考图/沙箱自由制图数量上限、许可证白名单、版面检查页数。
-- `[memory]`：`enabled`、`max_per_role`（注入每个代理的条数上限）、`max_notes_per_run`、`auto_activate_case`、`curator_max_turns`、`curator_batch`；curator 的模型和思考强度在 `[llm.role_models]` / `[llm.role_reasoning_effort]` 的 `curator`。
-- `[api]`：Web 服务的 host/port、助手最大回合数、前端构建目录。
+- `[memory]`：`enabled`、`max_per_role`（注入每个代理的条数上限）、`max_notes_per_run`、`auto_activate_case`、`curator_max_turns`、`curator_batch`、`few_shot`；curator 的模型和思考强度在 `[llm.role_models]` / `[llm.role_reasoning_effort]` 的 `curator`。
+- `[guardrails]`：`enabled`、`classify_requests`、`injection_scan`、`pii_redaction`；分类器模型为 `[llm.role_models] guardrail`。
+- `[rag]`：`enabled`、`embedding_model`、`dimensions`、`base_url`（空 = `llm.base_url`）、`chunk_chars`、`overlap_chars`、`top_k`、`batch`、`index_timeout_s`。
+- `llm.compact_keep_outputs` / `llm.compact_min_chars`：上下文压缩（0 = 关闭）。
+- `[workflow]` 新增：`depth`、`token_budget`、`budget_wrap_up`、`review_midpoint`、`reviewer_max_items`、`research_transport`，
+  以及 `[workflow.presets.quick|standard|deep]`（只能覆盖调查相关的值，见 `config.DEPTH_FIELDS`；`estimate_tokens` 用于界面提示）。
+- `[report]` 默认关闭：`illustrate`、`max_custom_charts`、`evidence_screenshots`、`reference_images`、`layout_review_pages`（只用确定性的标准图表），
+  `render_fix_rounds = 1`。测试的 conftest 把这些打开以覆盖相关代码。
+- `[api]`：Web 服务的 host/port、助手最大回合数、前端构建目录、`copilot_mcp`、`mcp_enabled`（重启后生效）、`a2a_enabled`、`a2a_url`。
   开发调试可用 `diligence illustrate <case_id> [--feedback "..."]` 对最新报告版本重新配图并重新发布。
-- `llm.api = "litellm"`：所有 agent 经 LiteLLM 调用供应商原生 API（`llm.model_provider_for` 返回 `LitellmKeyProvider`）。
+- LiteLLM 路径已删除（`llm.api` 只有 `chat_completions` / `responses`），Gemini 走 OpenAI 兼容接口。
 - `[search]`/`[sandbox]`：见文件内注释。
 
 Tracing：`llm.configure_llm` 用 `SqliteTraceProcessor` 替换 SDK 默认的 OpenAI 上传器，trace 只写本地 `spans` 表。
@@ -548,6 +629,14 @@ cd backend && uv run pytest -q
 - `test_memory.py`：门控规则（推断的全局记录变为本案 + 提议、经核实的明确要求直接全局、伪造引文、提到调查对象的留在本案、skip）、
   对全局记录的修改需批准、退役、批准/拒绝、跨案件可见性、删除案件；按角色注入与上限、使用记录；editor 提名 → curator → 全局记录，
   重复提名更新而不是新增；记忆 API；报告下载文件名。
+- `test_guardrails.py`：请求规则（正常请求含“骚扰指控”“是否规避制裁”“手机制造商”等敏感词仍通过；私人住址、跟踪前任、规避制裁、入侵、
+  提示注入、人肉被拒）；分类器层（规则未命中时由护栏代理拒绝，clarify 不运行，状态 refused）；被拒类别覆盖模型的 allow；API 建案 422；
+  隐藏 HTML 删除；注入段落删除但事实保留；正常年报措辞不误报；被注入页面入库后标记、阅读工具显示提示、注入句无法被引用；
+  PII 脱敏（保留角色邮箱、人名、职务、金额、日期、UEN）；摘录脱敏但按原文核实；报告输出护栏（脱敏 + 无引用风险/章节）。
+- `test_controls.py`：深度预设与案件覆盖、API 选项、预算用尽停止研究并写报告、接近预算时拒绝派发、研究中途收尾、
+  关闭任务与给 supervisor 留言、上下文压缩（单元 + 真实运行）、搜索结果共享、少样本示例。
+- `test_protocols.py`：分块、`ask_library` 语义命中与页码、无向量时回退 BM25、MCP（进程内与 streamable HTTP，后者用 httpx2）、
+  A2A（Agent Card、message/send、tasks/get、tasks/cancel 错误码、未知方法）、整个调查经 A2A 委派研究、远端失败。
 - `test_api.py`：经 AG-UI 端点完成检查点流程（中途附着、reply、resume、拒绝错误的 interrupt id、实时 token 的 STATE_DELTA）、
   scope / board / references / tasks / sources 视图、回答代理的问题、文件访问限制、批注 → 修订 → 版本对比；助手的只读回答与需要审批的动作；
   运行控制、设置白名单与校验、删除案件。
@@ -556,6 +645,10 @@ cd backend && uv run pytest -q
 联网冒烟测试：`uv run diligence check`、`search`、`fetch`。真实 LLM 全流程：`run … --auto --stop-after scope` 逐段验证。
 
 新增 agent 时，在 `FakeModel` 中加对应的 `_<role>` 脚本，并在 `_role` 的 marker 表里登记提示词片段。
+`FakeEmbedder` 用词袋哈希（512 维）加一个小同义词表（income→revenue、lawsuit/writ→litigation 等）模拟“按意思检索”。
+
+评测命令：`diligence redteam [--rules-only] [--out …]`（护栏效果，真实模型）、`diligence evaluate [case …] [--out …]`
+（证据、推理、报告引用覆盖率和成本指标）；结果在 `docs/evaluation/`。
 
 ## 13. 开发路线（剩余模块）
 
@@ -564,9 +657,9 @@ cd backend && uv run pytest -q
 | P0 | 真实模型联调 | 按真实案件中 supervisor / reviewer 的行为调提示词、回合与预算；评估给 supervisor/reviewer 换更强模型的收益 |
 | P1 | 记忆效果评估 | 用真实案件观察提名质量和 curator 的决定；长期未使用的记录提议退役；同一经验在多个案件出现时提议晋升 |
 | P1 | 方法手册（playbook） | 问题设计、按维度/法域的来源手册、溯因与竞争性假设分析、报告写作，按角色加载或由 `load_playbook` 工具按需读取 |
-| P1 | 评测 | 黄金实体集（有已知风险事件的公司与"干净"的公司），指标包括实体识别、已知风险召回、引文精确率、结论是否被证据支持、token 用量与耗时 |
+| P1 | 评测扩展 | 已有 `redteam` 与 `evaluate`；下一步是黄金实体集（有已知风险事件的公司与“干净”的公司）和已知风险召回率 |
 | P2 | 前端增强 | trace 浏览、暗色主题 |
-| P2 | 护栏增强 / MCP | 注入检测、PII 脱敏；把结构化公开数据源（GLEIF、SEC EDGAR、Wikidata）封装成 MCP server |
+| P2 | 外部 MCP 数据源 | 把结构化公开数据源（GLEIF、SEC EDGAR、Wikidata）作为 MCP server 接给研究代理 |
 
 ## 14. 已知限制
 
@@ -574,7 +667,10 @@ cd backend && uv run pytest -q
 - 引文模糊匹配阈值为 0.85，对极短引文（<8 字符）一律拒绝，工具层要求 15-1500 字符。
 - docling-slim 的 native 管道不做版面分析和 OCR：多栏排版可能交错，扫描件没有文字层（需用 view_pdf_page 看页）。
 - `unix_local` 没有 OS 级隔离；`docker` 沙箱依赖宿主机 docker.sock。
-- 研究代理的 token 消耗较高（主要是输入上下文）；可以调低 `researcher_max_turns`、`search_budget` / `fetch_budget`，或换更便宜的模型。
+- 研究代理的 token 消耗较高（主要是输入上下文）；已加入上下文压缩、搜索共享和 `ask_library`，并可用深度预设与预算控制。
+- 注入防火墙是规则式的：谈论提示注入的新闻里个别句子可能被删除（有可见标记）；新颖的注入写法可能漏过，此时仍有“网页内容不可信”的提示词约定。
+- PII 规则不识别没有“住在/住址”等提示词的地址，也不处理人名（人名和职务是尽调对象的一部分）。
+- 预算在调用之间检查：已开始的 supervisor 回合或审查会做完，实际用量可能超出（真实 quick 案件：预算 200 万，停止时 259 万）。
   supervisor 和 reviewer 的质量高度依赖模型的推理能力。
 - 报告与整个程序目前按英文设计。
 - 宿主机运行时，结构图需要安装 Graphviz、PDF 需要 Pango（WeasyPrint）；容器内已包含。
